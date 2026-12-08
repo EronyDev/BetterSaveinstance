@@ -3021,27 +3021,36 @@ local function synsaveinstance(CustomOptions, CustomOptions2)
 				if Crashlog then Crashlog("  Getting bytecode for "..script:GetFullName()) end
 			end
 			local thread = coroutine.running()
-			local timeoutThread, isCancelled
-
-			timeoutThread = task.delay(timeout, function()
-				isCancelled = true -- TODO task.cancel
-				coroutine.resume(thread, nil, timeout_ret)
-			end)
+			local finished, waiting, okResult, valueResult = false, false, nil, nil
+			local timeoutThread
 
 			task.spawn(function()
 				local ok, result = pcall(f, script)
+				if finished then
+					return -- already timed out
+				end
+				finished = true
+				okResult, valueResult = ok, result
+				if waiting then
+					if timeoutThread then
+						task.cancel(timeoutThread)
+					end
+					task.spawn(thread, ok, result)
+				end
+			end)
 
-				if isCancelled then
+			-- finished without yielding (the usual case): return right away instead of waiting a frame per script
+			if finished then
+				return okResult, valueResult
+			end
+
+			waiting = true
+			timeoutThread = task.delay(timeout, function()
+				if finished then
 					return
 				end
-
-				task.cancel(timeoutThread)
-
-				while coroutine.status(thread) ~= "suspended" do
-					task.wait()
-				end
-
-				coroutine.resume(thread, ok, result)
+				finished = true
+				task.spawn(thread, nil, timeout_ret)
 			end)
 
 			return coroutine.yield()
