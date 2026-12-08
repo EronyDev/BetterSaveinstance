@@ -3263,9 +3263,13 @@ local function synsaveinstance(CustomOptions, CustomOptions2)
 				end
 			end
 		else
+			local directOk, directResult
 			if CanRead then
-				raw = instance[propertyName]
-			else -- Assuming CanRead == nil (untested)
+				directOk, directResult = pcall(index, instance, propertyName) -- * New properties (e.g. IconTint) can be listed as readable but still throw
+			end
+			if directOk then
+				raw = directResult
+			else -- Assuming CanRead == nil (untested), or the direct read above failed
 				local ok, result = pcall(index, instance, propertyName)
 
 				if ok then
