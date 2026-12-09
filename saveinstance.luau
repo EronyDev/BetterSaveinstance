@@ -6,12 +6,13 @@
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
 local CollectionService = game:GetService("CollectionService")
 
 --[[Variables]]--
 local NAME = "Aether"
 local VERSION = "2.0.0"
-local DEFAULT_DECOMPILER_URL = ""
+local DEFAULT_DECOMPILER_URL = "https://gist.githubusercontent.com/EronyDev/39a985eb60bf3f5582419e394fb164b3/raw/gistfile1.txt"
 local DATA_FOLDER = "Aether"
 local NONE = newproxy(false)
 local NIL = newproxy(false)
@@ -1186,11 +1187,11 @@ end
 --[[Status]]--
 local Status = {}
 
-local function makeLabel(parent, text, font, color, position, frameSize, alignment)
+local function makeLabel(parent, text, size, font, color, position, frameSize, alignment)
 	local label = Instance.new("TextLabel")
 	label.BackgroundTransparency = 1
 	label.Text = text
-	label.TextSize = 15
+	label.TextSize = size
 	label.Font = font
 	label.TextColor3 = color
 	label.Position = position
@@ -1213,41 +1214,53 @@ end
 function Status.create()
 	local gui = Instance.new("ScreenGui")
 	gui.Name = randomName()
-	gui.IgnoreGuiInset = false
+	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
 	gui.DisplayOrder = 2147483647
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	pcall(function()
 		gui.OnTopOfCoreBlur = true
 	end)
 
-	local bar = Instance.new("Frame")
-	bar.AnchorPoint = Vector2.new(0.5, 0)
-	bar.Position = UDim2.new(0.5, 0, 0, 6)
-	bar.Size = UDim2.fromOffset(400, 30)
-	bar.BackgroundColor3 = Color3.fromRGB(46, 46, 46)
-	bar.BorderSizePixel = 0
-	bar.Parent = gui
+	local card = Instance.new("CanvasGroup")
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(300, 62)
+	card.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+	card.BackgroundTransparency = 0.05
+	card.GroupTransparency = 1
+	card.BorderSizePixel = 0
+	card.Parent = gui
 
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 3)
-	corner.Parent = bar
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = card
 
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(24, 24, 24)
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Transparency = 0.9
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Parent = bar
+	stroke.Parent = card
 
-	makeLabel(bar, NAME, Enum.Font.SourceSansBold, Color3.fromRGB(232, 232, 232), UDim2.fromOffset(10, 0), UDim2.new(0, 50, 1, -2))
-	local line = makeLabel(bar, "Starting", Enum.Font.SourceSans, Color3.fromRGB(178, 178, 178), UDim2.fromOffset(62, 0), UDim2.new(1, -120, 1, -2))
-	local percent = makeLabel(bar, "", Enum.Font.SourceSans, Color3.fromRGB(130, 130, 130), UDim2.new(1, -52, 0, 0), UDim2.new(0, 42, 1, -2), Enum.TextXAlignment.Right)
+	local title = makeLabel(card, NAME, 14, Enum.Font.GothamBold, Color3.fromRGB(236, 239, 246), UDim2.fromOffset(14, 8), UDim2.new(1, -90, 0, 18))
+	local percent = makeLabel(card, "", 12, Enum.Font.GothamMedium, Color3.fromRGB(130, 140, 162), UDim2.new(1, -74, 0, 8), UDim2.fromOffset(60, 18), Enum.TextXAlignment.Right)
+	local line = makeLabel(card, "Starting", 12, Enum.Font.Gotham, Color3.fromRGB(168, 175, 192), UDim2.fromOffset(14, 27), UDim2.new(1, -28, 0, 16))
+
+	local track = Instance.new("Frame")
+	track.Position = UDim2.fromOffset(14, 49)
+	track.Size = UDim2.new(1, -28, 0, 4)
+	track.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	track.BackgroundTransparency = 0.9
+	track.BorderSizePixel = 0
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
 
 	local fill = Instance.new("Frame")
-	fill.AnchorPoint = Vector2.new(0, 1)
-	fill.Position = UDim2.fromScale(0, 1)
-	fill.Size = UDim2.new(0, 0, 0, 2)
-	fill.BackgroundColor3 = Color3.fromRGB(0, 162, 255)
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
 	fill.BorderSizePixel = 0
-	fill.Parent = bar
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
 	local parented = false
 	if Env.gethui then
@@ -1274,7 +1287,8 @@ function Status.create()
 		return nil
 	end
 
-	return { gui = gui, line = line, percent = percent, fill = fill }
+	TweenService:Create(card, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+	return { gui = gui, card = card, title = title, percent = percent, line = line, fill = fill }
 end
 
 function Status.set(status, text, progress)
@@ -1284,7 +1298,7 @@ function Status.set(status, text, progress)
 	status.line.Text = text
 	if progress then
 		progress = math.clamp(progress, 0, 1)
-		status.fill.Size = UDim2.new(progress, 0, 0, 2)
+		status.fill.Size = UDim2.fromScale(progress, 1)
 		status.percent.Text = math.floor(progress * 100) .. "%"
 	else
 		status.percent.Text = ""
@@ -1295,11 +1309,15 @@ function Status.finish(status, ok, text)
 	if not status then
 		return
 	end
+	status.title.Text = ok and NAME .. "  ·  Saved" or NAME .. "  ·  Failed"
 	status.line.Text = text
-	status.percent.Text = ""
-	status.fill.Size = UDim2.new(1, 0, 0, 2)
-	status.fill.BackgroundColor3 = ok and Color3.fromRGB(80, 190, 100) or Color3.fromRGB(220, 70, 70)
+	status.percent.Text = ok and "100%" or ""
+	status.fill.Size = UDim2.fromScale(1, 1)
+	status.fill.BackgroundColor3 = ok and Color3.fromRGB(86, 204, 140) or Color3.fromRGB(235, 87, 87)
 	task.delay(ok and 6 or 10, function()
+		local tween = TweenService:Create(status.card, TweenInfo.new(0.35), { GroupTransparency = 1 })
+		tween:Play()
+		tween.Completed:Wait()
 		status.gui:Destroy()
 	end)
 end
@@ -1331,12 +1349,17 @@ local function resolveDecompiler(option, timeLimit)
 	end
 	if module == nil and DEFAULT_DECOMPILER_URL ~= "" then
 		module = loadModule(DEFAULT_DECOMPILER_URL)
+		if type(module) == "table" and type(module.decompile) == "function" then
+			genv.AetherDecompiler = module -- the next save (and Dex) reuse it instead of downloading it again
+		end
 	end
 	if type(module) == "table" and type(module.decompile) == "function" then
 		local decompileBytecode = module.decompile
+		local name = "Aether Decompiler v" .. tostring(module.Version or "?") .. (module.Build and " (build " .. tostring(module.Build) .. ")" or "")
 		return function(bytecode, inst)
-			return decompileBytecode(bytecode, { header = false, cache = false, timeLimit = timeLimit, scriptName = inst.Name })
-		end, "Aether Decompiler " .. tostring(module.Version or ""), true
+			-- header: "-- Decompiled with Aether Decompiler v... (build ...)" and the Discord link
+			return decompileBytecode(bytecode, { header = true, cache = false, timeLimit = timeLimit, scriptName = inst.Name })
+		end, name, true
 	end
 	if type(option) == "function" then
 		return function(_, inst)
@@ -1380,7 +1403,7 @@ local DEFAULTS = {
 	SharedStrings = "auto",
 	HiddenProperties = true,
 	HiddenRefs = true,
-	UGCFallback = "auto",
+	UGCFallback = false,
 	AntiIdle = true,
 	SafeMode = false,
 	ShowStatus = true,
@@ -1594,26 +1617,18 @@ local function isIgnored(ctx, inst, className)
 	return false
 end
 
-local function hasBytes(value)
-	return (type(value) == "string" and #value > 0) or (type(value) == "buffer" and buffer.len(value) > 0)
-end
-
 local function unionHasData(ctx, inst)
+	local hidden = ctx.hidden
+	if not hidden then
+		return false
+	end
 	for _, name in { "AssetId", "MeshData", "ChildData", "MeshData2", "ChildData2" } do
 		if (name == "MeshData2" or name == "ChildData2") and not ctx.sharedStrings then
 			continue
 		end
-		if ctx.hidden then
-			local ok, value = pcall(ctx.hidden, inst, name)
-			if ok and hasBytes(value) then
-				return true
-			end
-		end
-		if ctx.ugc then
-			local ok, value = pcall(ctx.ugc.GetPropertyValue, ctx.ugc, inst, name)
-			if ok and hasBytes(value) then
-				return true
-			end
+		local ok, value = pcall(hidden, inst, name)
+		if ok and ((type(value) == "string" and #value > 0) or (type(value) == "buffer" and buffer.len(value) > 0)) then
+			return true
 		end
 	end
 	return false
@@ -1623,10 +1638,8 @@ local function resolveClass(ctx, inst, className)
 	if UNION_CLASSES[className] then
 		local mode = ctx.options.Unions
 		if mode == "parts" or (mode == "auto" and not unionHasData(ctx, inst)) then
-			ctx.stats.unionParts += 1
 			return "Part", className
 		end
-		ctx.stats.unions += 1
 		return className
 	end
 	local convert = ctx.convert[className]
@@ -1899,25 +1912,12 @@ local function testHidden(fn)
 		return nil
 	end
 	local part = Instance.new("Part")
-	local fire = Instance.new("Fire")
-	local probes = {
-		{ part, "size", "Vector3" },
-		{ fire, "heat_xml", "number" },
-		{ part, "formFactorRaw", "EnumItem" },
-		{ workspace, "StreamOutBehavior", "EnumItem" },
-	}
-	local works = false
-	for _, probe in probes do
-		local ok, value = pcall(fn, probe[1], probe[2])
-		local kind = typeof(value)
-		if ok and value ~= nil and (kind == probe[3] or (probe[3] == "EnumItem" and kind == "number")) then
-			works = true
-			break
-		end
-	end
+	local ok, size = pcall(fn, part, "size")
 	part:Destroy()
-	fire:Destroy()
-	return works and fn or nil
+	if not ok or typeof(size) ~= "Vector3" or size ~= Vector3.new(4, 1, 2) then
+		return nil
+	end
+	return fn
 end
 
 local function run(options, cleanup)
@@ -1949,7 +1949,7 @@ local function run(options, cleanup)
 		written = 0,
 		decompileIgnoring = 0,
 		lastYield = os.clock(),
-		stats = { decompiled = 0, cached = 0, failed = 0, server = 0, skipped = 0, unions = 0, unionParts = 0 },
+		stats = { decompiled = 0, cached = 0, failed = 0, server = 0, skipped = 0 },
 		convert = table.clone(CONVERT),
 		ignore = buildMatcher(options.IgnoreList),
 		decompileIgnore = buildMatcher(options.DecompileIgnore),
@@ -1966,7 +1966,7 @@ local function run(options, cleanup)
 		ctx.hidden = testHidden(Env.gethiddenproperty)
 	end
 	ctx.noHiddenRefs = options.HiddenRefs == false
-	if options.UGCFallback == true or (options.UGCFallback == "auto" and not ctx.hidden) then
+	if options.UGCFallback then
 		pcall(function()
 			ctx.ugc = game:GetService("UGCValidationService")
 		end)
@@ -2288,21 +2288,14 @@ local function run(options, cleanup)
 		cached = ctx.stats.cached,
 		failed = ctx.stats.failed,
 		serverScripts = ctx.stats.server,
-		unions = ctx.stats.unions,
-		unionsAsParts = ctx.stats.unionParts,
-		ugcFallback = ctx.ugc ~= nil,
 		executor = EXECUTOR,
 		decompiler = ctx.decompilerName,
 		hiddenProperties = ctx.hidden ~= nil,
 		sharedStrings = ctx.sharedStrings,
 		api = Api.source,
 	}
-	local summary = string.format("Saved %s (%s, %.1fs)", path or "to callback", formatBytes(totalBytes), elapsed)
+	local summary = string.format("%s  ·  %s  ·  %.1fs", path or "callback", formatBytes(totalBytes), elapsed)
 	print(string.format("[%s] saved %s (%s, %s instances, %d/%d scripts decompiled, %.1fs)", NAME, path or "to callback", formatBytes(totalBytes), commas(ctx.written), ctx.stats.decompiled + ctx.stats.cached, scriptCount, elapsed))
-	print(string.format("[%s] hidden properties: %s, fallback reader: %s, shared strings: %s", NAME, ctx.hidden and "yes" or "no", ctx.ugc and "yes" or "no", ctx.sharedStrings and "yes" or "no"))
-	if ctx.stats.unionParts > 0 and options.Unions == "auto" then
-		warn(string.format("[%s] %d of %d unions couldn't be read on this executor and were saved as Parts", NAME, ctx.stats.unionParts, ctx.stats.unionParts + ctx.stats.unions))
-	end
 	return result, summary
 end
 
@@ -2317,7 +2310,7 @@ function AetherSave.save(a, b)
 	local ok, result, summary = xpcall(run, debug.traceback, options, cleanup)
 	genv.__AetherSaving = nil
 	for i = #cleanup, 1, -1 do
-		pcall(cleanup[i], ok, ok and summary or "Save failed, check the console (F9)")
+		pcall(cleanup[i], ok, ok and summary or "Check the console (F9)")
 	end
 	if not ok then
 		warn("[" .. NAME .. "] save failed:\n" .. tostring(result))
