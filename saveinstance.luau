@@ -837,10 +837,24 @@ for rangeStart, rangeEnd in string.gmatch(ESCAPES_PATTERN, "(.)%-(.)") do
 	end
 end
 
+local CONTROL_PATTERN = "[\1-\8\11\12\14-\31]"
+local TEXT_ESCAPES_PATTERN = "[&<>\0-\8\11\12\14-\31]"
+
 local XML_Descriptors
 XML_Descriptors = {
 	__CDATA = function(raw) -- ? Normally Roblox doesn't use CDATA unless the string has newline characters (\n); We rather CDATA everything for sake of speed
+		-- "]]>" can't appear inside CDATA: split it across two sections so any text (any length, any UTF-8) survives
+		if string_find(raw, "]]>") then
+			raw = (string.gsub(raw, "%]%]>", "]]]]><![CDATA[>"))
+		end
 		return "<![CDATA[" .. raw .. "]]>"
+	end,
+	__TEXT = function(raw)
+		-- control characters can't live in CDATA; escape them (and the XML specials) but leave UTF-8 bytes alone
+		if string.find(raw, CONTROL_PATTERN) then
+			return (string.gsub(raw, TEXT_ESCAPES_PATTERN, ESCAPES))
+		end
+		return XML_Descriptors.__CDATA(raw)
 	end,
 	__NORMALIZE_NUMBER = function(raw)
 		if raw ~= raw then
@@ -860,7 +874,7 @@ XML_Descriptors = {
 		return "<min>" .. descriptor(min) .. "</min><max>" .. descriptor(max) .. "</max>"
 	end,
 	__PROTECTEDSTRING = function(raw) -- ? its purpose is to "protect" data from being treated as ordinary character data during processing;
-		return string_find(raw, "]]>") and string.gsub(raw, ESCAPES_PATTERN, ESCAPES) or XML_Descriptors.__CDATA(raw)
+		return XML_Descriptors.__TEXT(raw)
 	end,
 	__construct_Sequence = function(keypoint_handler)
 		-- The value is the text content, formatted as a space-separated list of floating point numbers.
@@ -1236,9 +1250,7 @@ XML_Descriptors = {
 	int = nil, -- Int32
 	int64 = nil, -- Int64 (long)
 	string = function(raw)
-		return (raw == nil or raw == "") and ""
-			or string_find(raw, "]]>") and string.gsub(raw, ESCAPES_PATTERN, ESCAPES)
-			or XML_Descriptors.__CDATA(string.gsub(raw, "\0", ""))
+		return (raw == nil or raw == "") and "" or XML_Descriptors.__TEXT((string.gsub(raw, "\0", "")))
 	end,
 
 	--------------------------------------------------------------
