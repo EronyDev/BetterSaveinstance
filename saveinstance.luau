@@ -1,4475 +1,2325 @@
 --!native
 --!optimize 2
---!divine-intellect
--- https://discord.gg/wx4ThpAsmw
+--[[ Aether Save / Scripted by EronyDev / Version 2.0.0 ]]--
 
-local function string_find(s, pattern)
-	return string.find(s, pattern, nil, true)
+--[[Services]]--
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local CollectionService = game:GetService("CollectionService")
+
+--[[Variables]]--
+local NAME = "Aether"
+local VERSION = "2.0.0"
+local DEFAULT_DECOMPILER_URL = ""
+local DATA_FOLDER = "Aether"
+local NONE = newproxy(false)
+local NIL = newproxy(false)
+
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+
+local function grab(...)
+	for i = 1, select("#", ...) do
+		local ok, value = pcall((select(i, ...)))
+		if ok and type(value) == "function" then
+			return value
+		end
+	end
+	return nil
 end
 
-local function ArrayToDict(t, hydridMode, valueOverride, typeStrict)
-	local tmp = {}
+local Env = {
+	gethiddenproperty = grab(function() return gethiddenproperty end, function() return get_hidden_property end),
+	getscriptbytecode = grab(function() return getscriptbytecode end, function() return get_script_bytecode end, function() return dumpstring end),
+	getnilinstances = grab(function() return getnilinstances end, function() return get_nil_instances end),
+	gethui = grab(function() return gethui end, function() return get_hidden_gui end),
+	protectgui = grab(function() return protectgui end, function() return syn.protect_gui end),
+	setthreadidentity = grab(function() return setthreadidentity end, function() return set_thread_identity end, function() return setidentity end, function() return setthreadcontext end),
+	identifyexecutor = grab(function() return identifyexecutor end, function() return getexecutorname end),
+	base64encode = grab(function() return crypt.base64encode end, function() return crypt.base64.encode end, function() return base64_encode end, function() return base64encode end, function() return base64.encode end),
+	request = grab(function() return request end, function() return http_request end, function() return syn.request end, function() return http.request end),
+	loadstring = grab(function() return loadstring end),
+	writefile = grab(function() return writefile end),
+	appendfile = grab(function() return appendfile end),
+	readfile = grab(function() return readfile end),
+	isfile = grab(function() return isfile end),
+	makefolder = grab(function() return makefolder end),
+	isfolder = grab(function() return isfolder end),
+	decompile = grab(function() return decompile end),
+}
 
-	if hydridMode then
-		for any1, any2 in t do
-			if type(any1) == "number" then
-				tmp[any2] = valueOverride or true
-			elseif type(any2) == "table" then
-				tmp[any1] = ArrayToDict(any2, hydridMode) -- any1 is Class, any2 is Name
-			else
-				tmp[any1] = any2
-			end
-		end
-	else
-		for _, key in t do
-			if not typeStrict or typeStrict and type(key) == typeStrict then
-				tmp[key] = true
-			end
-		end
+local EXECUTOR = "Unknown"
+if Env.identifyexecutor then
+	local ok, name = pcall(Env.identifyexecutor)
+	if ok and type(name) == "string" then
+		EXECUTOR = name
 	end
-
-	return tmp
 end
 
-local global_container = {}
-do -- * Local UniversalMethodFinder (no remote download needed)
-	local function has(s, sub)
-		return string.find(s, sub, nil, true) ~= nil
+local function index(object, key)
+	return object[key]
+end
+
+local function commas(n)
+	local text = tostring(math.floor(n))
+	local formatted = string.reverse((string.gsub(string.reverse(text), "(%d%d%d)", "%1,")))
+	return (string.gsub(formatted, "^,", ""))
+end
+
+local function formatBytes(bytes)
+	if bytes < 1024 then
+		return bytes .. " B"
+	elseif bytes < 1048576 then
+		return string.format("%.1f KB", bytes / 1024)
+	elseif bytes < 1073741824 then
+		return string.format("%.1f MB", bytes / 1048576)
 	end
+	return string.format("%.2f GB", bytes / 1073741824)
+end
 
-	-- * Step 1: exact names used by most executors (checked first, most reliable)
-	local exact_names = {
-		base64encode = { "crypt.base64encode", "crypt.base64.encode", "base64.encode", "base64_encode", "base64encode" },
-		gethiddenproperty = { "gethiddenproperty", "get_hidden_property" },
-		gethui = { "gethui", "get_hidden_gui", "gethiddengui" },
-		getnilinstances = { "getnilinstances", "get_nil_instances" },
-		getscriptbytecode = { "getscriptbytecode", "get_script_bytecode" },
-		protectgui = { "protectgui", "protect_gui", "syn.protect_gui" },
-		setthreadidentity = { "setthreadidentity", "set_thread_identity", "setidentity", "setthreadcontext", "syn.set_thread_identity" },
-	}
-
-	-- * Step 2: fuzzy matchers (same rules the remote finder used), for executors with odd names
-	-- name = lowercase function name, parent = lowercase name of the table it sits in ("" for globals)
-	local matchers = {
-		base64encode = function(name, parent)
-			return has(name, "encode") and (has(name, "base64") or has(parent, "base64"))
-		end,
-		gethiddenproperty = function(name)
-			return has(name, "get") and has(name, "h") and has(name, "prop") and string.sub(name, -1) ~= "s"
-		end,
-		gethui = function(name)
-			return has(name, "get") and has(name, "h") and has(name, "ui")
-		end,
-		getnilinstances = function(name)
-			return has(name, "nil") and has(name, "get") and string.sub(name, -1) == "s"
-		end,
-		getscriptbytecode = function(name)
-			return has(name, "get") and has(name, "bytecode")
-		end,
-		protectgui = function(name)
-			return has(name, "protect") and has(name, "ui") and not has(name, "un")
-		end,
-		setthreadidentity = function(name)
-			return has(name, "identity") and has(name, "set")
-		end,
-	}
-
-	local envs = {}
-	if getgenv then
-		pcall(function()
-			table.insert(envs, getgenv())
-		end)
+local function httpGet(url)
+	local ok, body = pcall(function()
+		return game:HttpGet(url, true)
+	end)
+	if ok and type(body) == "string" and body ~= "" then
+		return body
 	end
-	table.insert(envs, _G)
-	if getrenv then
-		pcall(function()
-			table.insert(envs, getrenv())
-		end)
-	end
-
-	local function resolve(path)
-		for _, env in envs do
-			local cur = env
-			for part in string.gmatch(path, "[^%.]+") do
-				if type(cur) ~= "table" then
-					cur = nil
-					break
-				end
-				local ok, v = pcall(function()
-					return rawget(cur, part) or cur[part]
-				end)
-				cur = ok and v or nil
-			end
-			if type(cur) == "function" then
-				return cur
+	if Env.request then
+		local okRequest, response = pcall(Env.request, { Url = url, Method = "GET" })
+		if okRequest and type(response) == "table" and type(response.Body) == "string" and response.Body ~= "" then
+			local code = tonumber(response.StatusCode)
+			if not code or (code >= 200 and code < 300) then
+				return response.Body
 			end
 		end
 	end
-
-	for key, names in exact_names do
-		for _, name in names do
-			local f = resolve(name)
-			if f then
-				global_container[key] = f
-				break
-			end
-		end
+	local okAsync, asyncBody = pcall(HttpService.GetAsync, HttpService, url, true)
+	if okAsync and type(asyncBody) == "string" and asyncBody ~= "" then
+		return asyncBody
 	end
+	return nil
+end
 
-	-- * Fuzzy scan: globals + one level into tables (crypt, syn, base64, etc.)
-	local function scan(tbl, parent, depth, seen)
-		if seen[tbl] then
+local function runWithTimeout(timeout, fn, ...)
+	if not timeout or timeout <= 0 or not coroutine.isyieldable() then
+		return pcall(fn, ...)
+	end
+	local args = table.pack(...)
+	local caller = coroutine.running()
+	local state = { done = false, waiting = false }
+	task.spawn(function()
+		local result = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+		if state.done then
 			return
 		end
-		seen[tbl] = true
-		local ok, iter = pcall(pairs, tbl)
-		if not ok then
+		state.done = true
+		state.result = result
+		if state.waiting then
+			task.spawn(caller)
+		end
+	end)
+	if state.done then
+		return table.unpack(state.result, 1, state.result.n)
+	end
+	state.waiting = true
+	local timer = task.delay(timeout, function()
+		if state.done then
 			return
 		end
-		for k, v in iter, tbl do
-			if type(k) == "string" then
-				local lname = string.lower(k)
-				if type(v) == "function" then
-					for key, matcher in matchers do
-						if global_container[key] == nil then
-							local o, r = pcall(matcher, lname, parent)
-							if o and r then
-								global_container[key] = v
-							end
-						end
-					end
-				elseif type(v) == "table" and depth < 1 and v ~= _G and not (getgenv and v == getgenv()) then
-					scan(v, lname, depth + 1, seen)
-				end
-			end
-		end
-	end
-
-	local seen = {}
-	for _, env in envs do
-		scan(env, "", 0, seen)
-	end
+		state.done = true
+		state.result = table.pack(false, "timed out after " .. timeout .. "s")
+		task.spawn(caller)
+	end)
+	coroutine.yield()
+	pcall(task.cancel, timer)
+	return table.unpack(state.result, 1, state.result.n)
 end
 
-local identify_executor = identifyexecutor or getexecutorname or whatexecutor
+--[[Base64]]--
+local base64
 
-local EXECUTOR_NAME = identify_executor and identify_executor() or ""
+do
+	local alphabet = buffer.fromstring("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 
--- local cloneref = global_container.cloneref
-local gethiddenproperty = global_container.gethiddenproperty
-
--- These should be universal enough
-local appendfile = appendfile
-local isfile = isfile
-local readfile = readfile
-local writefile = writefile
-
-local getscriptbytecode = global_container.getscriptbytecode -- * A lot of assumptions are made based on whether this function is defined or not. So in certain edge cases, like if the executor defines "decompile" or "getscripthash" function yet doesn't define this function there might be loss of functionality of the saveinstance. Although that would be very rare and weird
-local base64encode = global_container.base64encode
-
-local service = setmetatable({}, {
-	__index = function(self, serviceName)
-		local o, s = pcall(Instance.new, serviceName)
-		local Service = o and s
-			or game:GetService(serviceName)
-			or settings():GetService(serviceName)
-			or UserSettings():GetService(serviceName)
-
-		-- if cloneref then
-		-- 	Service = cloneref(Service)
-		-- end
-		if Service then
-			self[serviceName] = Service
+	local function encode(input)
+		local length = #input
+		if length == 0 then
+			return ""
 		end
-		return Service
-	end,
-})
-
-do -- * Load Region of Déjà Vu
-	if gethiddenproperty and EXECUTOR_NAME ~= "Nihon" then -- Nihon fails due to enums not being supported, but BinaryString and SharedString still are (handled later)
-		local o, r = pcall(gethiddenproperty, workspace, "StreamOutBehavior")
-		if not o or r ~= nil and typeof(r) ~= "EnumItem" then -- * Tests if gethiddenproperty is broken
-			gethiddenproperty = nil
-		else
-			o, r = pcall(gethiddenproperty, Instance.new("AnimationRigData", Instance.new("Folder")), "parent") -- * Tests how it reacts to property overlap (shadowing) due to AnimationRigData.parent; expected BinaryString
-
-			if o and r ~= nil and type(r) ~= "string" then
-				gethiddenproperty = nil
-			end
+		local source = buffer.fromstring(input)
+		local output = buffer.create(((length + 2) // 3) * 4)
+		local o = 0
+		local whole = length - length % 3
+		for i = 0, whole - 1, 3 do
+			local v = buffer.readu8(source, i) * 65536 + buffer.readu8(source, i + 1) * 256 + buffer.readu8(source, i + 2)
+			buffer.writeu8(output, o, buffer.readu8(alphabet, v // 262144))
+			buffer.writeu8(output, o + 1, buffer.readu8(alphabet, v // 4096 % 64))
+			buffer.writeu8(output, o + 2, buffer.readu8(alphabet, v // 64 % 64))
+			buffer.writeu8(output, o + 3, buffer.readu8(alphabet, v % 64))
+			o += 4
 		end
+		local rest = length - whole
+		if rest == 1 then
+			local v = buffer.readu8(source, whole) * 65536
+			buffer.writeu8(output, o, buffer.readu8(alphabet, v // 262144))
+			buffer.writeu8(output, o + 1, buffer.readu8(alphabet, v // 4096 % 64))
+			buffer.writeu8(output, o + 2, 61)
+			buffer.writeu8(output, o + 3, 61)
+		elseif rest == 2 then
+			local v = buffer.readu8(source, whole) * 65536 + buffer.readu8(source, whole + 1) * 256
+			buffer.writeu8(output, o, buffer.readu8(alphabet, v // 262144))
+			buffer.writeu8(output, o + 1, buffer.readu8(alphabet, v // 4096 % 64))
+			buffer.writeu8(output, o + 2, buffer.readu8(alphabet, v // 64 % 64))
+			buffer.writeu8(output, o + 3, 61)
+		end
+		return buffer.tostring(output)
 	end
 
-	local function benchmark(funcs, ...)
-		local ranking = table.create(2)
-		for i, f in funcs do
-			local start = os.clock()
-			for _ = 1, 50 do
-				f(...)
-			end
-			ranking[i] = { t = os.clock() - start, f = f }
-		end
-		table.sort(ranking, function(a, b)
-			return a.t < b.t
+	local function verified(fn)
+		local ok, result = pcall(function()
+			return fn("\1\0\0\0\1") == "AQAAAAE=" and fn("ab") == "YWI=" and fn("abc") == "YWJj" and fn("\255\254") == "//4="
 		end)
-		return ranking[1].f
+		return ok and result
 	end
 
-	local test_str = string.rep("\1\0\0\0\1\2\3\4\5\6\7", 50)
-
-	do
-		-- Credits @daily3014 & @XoifaiI
-		local rbxcrypt_base64encode
-		pcall(function()
-			local b64_enc_buf = loadstring(
-				game:HttpGet(
-					"https://raw.githubusercontent.com/daily3014/rbx-cryptography/refs/heads/main/src/Utilities/Base64.luau",
-					true
-				),
-				"Base64"
-			)().Encode
-			rbxcrypt_base64encode = function(raw)
-				return buffer.tostring(b64_enc_buf(buffer.fromstring(raw)))
-			end
-		end)
-
+	local candidates = { encode }
+	pcall(function()
 		local EncodingService = game:GetService("EncodingService")
-		local EncodingService_base64encode = function(raw)
-			return buffer.tostring(EncodingService:Base64Encode(buffer.fromstring(raw)))
-		end
-
-		-- * Tests if base64encode exists and works properly then benchmark it
-		if base64encode and base64encode("\1\0\0\0\1") == "AQAAAAE=" then
-			if rbxcrypt_base64encode then
-				base64encode =
-					benchmark({ base64encode, rbxcrypt_base64encode, EncodingService_base64encode }, test_str)
+		local native = function(input)
+			if input == "" then
+				return ""
 			end
-		else
-			base64encode = rbxcrypt_base64encode
+			return buffer.tostring(EncodingService:Base64Encode(buffer.fromstring(input)))
 		end
-
-		assert(base64encode, "base64encode not found")
-	end
-end
-
-local SharedStrings = {}
-local SharedString_identifiers = setmetatable({
-	identifier = 1e15, -- 1 quadrillion, up to 9.(9) quadrillion, in theory this shouldn't ever run out and be enough for all sharedstrings ever imaginable
-	-- TODO: worst case, add fallback to str randomizer once numbers run out : )
-}, {
-	__index = function(self, str)
-		local Identifier = base64encode(tostring(self.identifier)) -- tostring is only needed for built-in base64encode, Luau base64 implementations don't need it as buffers autoconvert
-		self.identifier += 1
-
-		self[str] = Identifier -- ? The value of the md5 attribute is a Base64-encoded key. <SharedString> type elements use this key to refer to the value of the string. The value is the text content, which is Base64-encoded. Historically, the key was the MD5 hash of the string value. However, this is not required; the key can be any value that will uniquely identify the shared string. Roblox currently uses BLAKE2b truncated to 16 bytes..
-		return Identifier
-	end,
-})
-
-local inherited_properties = {}
-local notsaveable_inherited_properties = {}
-local notcreatablefixes_inherited_properties = {}
-local default_instances = {}
-local referents, ref_size = {}, 0 -- ? Roblox encodes all <Item> elements with a referent attribute. Each value is generated by starting with the prefix RBX, followed by a UUID version 4, with - characters removed, and all characters converted to uppercase.
-
-local function GetRef(instance)
-	local ref = referents[instance]
-	if not ref then
-		ref = ref_size
-		referents[instance] = ref
-		ref_size += 1
-	end
-	return ref
-end
-
-local function index(self, index_name)
-	return self[index_name]
-end
-
-local function gsubCaseInsensitive(input, search, replacement) -- * Credits to friends
-	local inputLower = string.lower(input)
-
-	search = string.lower(search)
-
-	local lastFinish = 0
-	local subStrings = {}
-	local search_len = #search
-	local input_len = #input
-	while search_len <= input_len - lastFinish do
-		local init = lastFinish + 1
-
-		local start, finish = string.find(inputLower, search, init, true)
-
-		if start == nil then
-			break
+		if verified(native) then
+			table.insert(candidates, native)
 		end
-
-		table.insert(subStrings, string.sub(input, init, start - 1))
-
-		lastFinish = finish
+	end)
+	if Env.base64encode then
+		local executor = Env.base64encode
+		local wrapped = function(input)
+			if input == "" then
+				return ""
+			end
+			return executor(input)
+		end
+		if verified(wrapped) then
+			table.insert(candidates, wrapped)
+		end
 	end
 
-	if lastFinish == 0 then
-		return input
+	base64 = encode
+	if #candidates > 1 then
+		local sample = string.rep("\0\1\2\3aether\255\128", 400)
+		local best = math.huge
+		for _, fn in candidates do
+			local started = os.clock()
+			local ok = pcall(function()
+				for _ = 1, 12 do
+					fn(sample)
+				end
+			end)
+			local spent = os.clock() - started
+			if ok and spent < best then
+				best = spent
+				base64 = fn
+			end
+		end
 	end
-
-	table.insert(subStrings, string.sub(input, lastFinish + 1))
-
-	return table.concat(subStrings, replacement)
 end
 
-local version = version
-if not version then
-	version = function()
-		return "UNKNOWN"
+--[[Bytes]]--
+local function newBytes(size)
+	return { b = buffer.create(size or 64), n = 0 }
+end
+
+local function reserve(w, count)
+	local need = w.n + count
+	local size = buffer.len(w.b)
+	if need > size then
+		local grown = buffer.create(math.max(need, size * 2))
+		buffer.copy(grown, 0, w.b, 0, w.n)
+		w.b = grown
 	end
 end
 
-local CLIENT_VERSION = tonumber(string.split(version(), ".")[2]) or 9e9
+local function putU8(w, v)
+	reserve(w, 1)
+	buffer.writeu8(w.b, w.n, v)
+	w.n += 1
+end
 
-local attr_Type_IDs = {
+local function putU16(w, v)
+	reserve(w, 2)
+	buffer.writeu16(w.b, w.n, v)
+	w.n += 2
+end
+
+local function putU32(w, v)
+	reserve(w, 4)
+	buffer.writeu32(w.b, w.n, v)
+	w.n += 4
+end
+
+local function putI32(w, v)
+	reserve(w, 4)
+	buffer.writei32(w.b, w.n, v)
+	w.n += 4
+end
+
+local function putF32(w, v)
+	reserve(w, 4)
+	buffer.writef32(w.b, w.n, v)
+	w.n += 4
+end
+
+local function putF64(w, v)
+	reserve(w, 8)
+	buffer.writef64(w.b, w.n, v)
+	w.n += 8
+end
+
+local function putRaw(w, s)
+	local length = #s
+	reserve(w, length)
+	buffer.writestring(w.b, w.n, s)
+	w.n += length
+end
+
+local function putString(w, s)
+	putU32(w, #s)
+	putRaw(w, s)
+end
+
+local function bytesOf(w)
+	return buffer.readstring(w.b, 0, w.n)
+end
+
+--[[Attributes]]--
+local ATTRIBUTE_IDS = {
 	string = 0x02,
 	boolean = 0x03,
-	int32 = 0x04,
-	-- float = 0x05, -- float32
-	number = 0x06, -- float64 (double)
-	-- Array = 0x07,
-	-- Dictionary = 0x08,
+	number = 0x06,
 	UDim = 0x09,
 	UDim2 = 0x0A,
-	Ray = 0x0B,
-	Faces = 0x0C,
-	Axes = 0x0D,
 	BrickColor = 0x0E,
 	Color3 = 0x0F,
 	Vector2 = 0x10,
 	Vector3 = 0x11,
-	Vector2int16 = 0x12,
-	Vector3int16 = 0x13,
 	CFrame = 0x14,
 	EnumItem = 0x15,
 	NumberSequence = 0x17,
-	NumberSequenceKeypoint = 0x18,
 	ColorSequence = 0x19,
-	ColorSequenceKeypoint = 0x1A,
 	NumberRange = 0x1B,
 	Rect = 0x1C,
-	PhysicalProperties = 0x1D,
-	Region3 = 0x1F,
-	Region3int16 = 0x20,
 	Font = 0x21,
-	SecurityCapabilities = 0x22,
-	Path2DControlPoint = 0x23,
-}
-local CFrame_Rotation_IDs = {
-	["\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63"] = 0x02,
-	["\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\63\0\0\0\0"] = 0x03,
-	["\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191"] = 0x05,
-	["\0\0\128\63\0\0\0\0\0\0\0\128\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\191\0\0\0\0"] = 0x06,
-	["\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191"] = 0x07,
-	["\0\0\0\0\0\0\0\0\0\0\128\63\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0"] = 0x09,
-	["\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\128\0\0\0\0\0\0\0\0\0\0\128\63"] = 0x0a,
-	["\0\0\0\0\0\0\0\0\0\0\128\191\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0"] = 0x0c,
-	["\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\128\63\0\0\0\0\0\0\0\0"] = 0x0d,
-	["\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0"] = 0x0e,
-	["\0\0\0\0\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\128\63\0\0\0\0\0\0\0\0"] = 0x10,
-	["\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\128"] = 0x11,
-	["\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191"] = 0x14,
-	["\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\63\0\0\0\128"] = 0x15,
-	["\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63"] = 0x17,
-	["\0\0\128\191\0\0\0\0\0\0\0\128\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\191\0\0\0\128"] = 0x18,
-	["\0\0\0\0\0\0\128\63\0\0\0\128\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63"] = 0x19,
-	["\0\0\0\0\0\0\0\0\0\0\128\191\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0"] = 0x1b,
-	["\0\0\0\0\0\0\128\191\0\0\0\128\0\0\128\191\0\0\0\0\0\0\0\128\0\0\0\0\0\0\0\0\0\0\128\191"] = 0x1c,
-	["\0\0\0\0\0\0\0\0\0\0\128\63\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0"] = 0x1e,
-	["\0\0\0\0\0\0\128\63\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\191\0\0\128\191\0\0\0\0\0\0\0\0"] = 0x1f,
-	["\0\0\0\0\0\0\0\0\0\0\128\63\0\0\0\0\0\0\128\63\0\0\0\128\0\0\128\191\0\0\0\0\0\0\0\0"] = 0x20,
-	["\0\0\0\0\0\0\128\191\0\0\0\0\0\0\0\0\0\0\0\0\0\0\128\63\0\0\128\191\0\0\0\0\0\0\0\0"] = 0x22,
-	["\0\0\0\0\0\0\0\0\0\0\128\191\0\0\0\0\0\0\128\191\0\0\0\128\0\0\128\191\0\0\0\0\0\0\0\128"] = 0x23,
-}
-local BASE_CAPABILITIES
-pcall(function()
-	BASE_CAPABILITIES = SecurityCapabilities.new()
-end)
-local CAPABILITY_BITS = {
-	Plugin = 2 ^ 0, ----------------  0
-	LocalUser = 2 ^ 1, -------------  1
-	WritePlayer = 2 ^ 2, -----------  2
-	RobloxScript = 2 ^ 3, ----------  3
-	RobloxEngine = 2 ^ 4, ----------  4
-	NotAccessible = 2 ^ 5, ---------  5
-	RunClientScript = 2 ^ 8, -------  8
-	RunServerScript = 2 ^ 9, -------  9
-	Unknown = 2 ^ 10, --------------  10 (0xa)
-	AccessOutsideWrite = 2 ^ 11, ---  11 (0xb)
-	Unassigned = 2 ^ 15, -----------  15 (0xf)
-	AssetRequire = 2 ^ 16, ---------  16 (0x10)
-	LoadString = 2 ^ 17, -----------  17 (0x11)
-	ScriptGlobals = 2 ^ 18, --------  18 (0x12)
-	CreateInstances = 2 ^ 19, ------  19 (0x13)
-	Basic = 2 ^ 20, ----------------  20 (0x14)
-	Audio = 2 ^ 21, ----------------  21 (0x15)
-	DataStore = 2 ^ 22, ------------  22 (0x16)
-	Network = 2 ^ 23, --------------  23 (0x17)
-	Physics = 2 ^ 24, --------------  24 (0x18)
-	UI = 2 ^ 25, -------------------  25 (0x19)
-	CSG = 2 ^ 26, ------------------  26 (0x1a)
-	Chat = 2 ^ 27, -----------------  27 (0x1b)
-	Animation = 2 ^ 28, ------------  28 (0x1c)
-	Avatar = 2 ^ 29, ---------------  29 (0x1d)
-	Input = 2 ^ 30, ----------------  30 (0x1e)
-	Environment = 2 ^ 31, ----------  31 (0x1f)
-	RemoteEvent = 2 ^ 32, ----------  32 (0x20)
-	LegacySound = 2 ^ 33, ----------  33 (0x21)
-	Players = 2 ^ 34, --------------  34 (0x22)
-	CapabilityControl = 2 ^ 35, ----  35 (0x23)
-	RemoteCommand = 2 ^ 59, --------  59 (0x3b)
-	InternalTest = 2 ^ 60, ---------  60 (0x3c), Related to TestingGameScript
-	PluginOrOpenCloud = 2 ^ 61, ----  61 (0x3d)
-	Assistant = 2 ^ 62, ------------  62 (0x3e)
-	-- Restricted = 2 ^ 63, --------  for negative (highest bit for i64)
 }
 
-local function __COUNT_CAPABILITY_BITS(raw)
-	-- TODO tostring & string.split aren't ideal but this is the only way until the feature is out of the experimental phase (SecurityCapabilities.Contains exists but the Enums that it accepts lacks some hidden bits) - NotAccessible, Unknown, Restricted
-	-- ! Seems like both tostring & .Contains ignore high / internal bits (anything above CapabilityControl): RemoteCommand, InternalTest, PluginOrOpenCloud, Assistant. They're present when created & saved by Studio but can't be read through current means
-
-	local result = 0
-	for _, flag in string.split(tostring(raw), " | ") do
-		local bit = CAPABILITY_BITS[flag]
-		if bit then
-			result += bit
+local ATTRIBUTE_WRITERS = {
+	string = function(w, v)
+		putString(w, v)
+	end,
+	boolean = function(w, v)
+		putU8(w, v and 1 or 0)
+	end,
+	number = function(w, v)
+		putF64(w, v)
+	end,
+	UDim = function(w, v)
+		putF32(w, v.Scale)
+		putI32(w, v.Offset)
+	end,
+	UDim2 = function(w, v)
+		putF32(w, v.X.Scale)
+		putI32(w, v.X.Offset)
+		putF32(w, v.Y.Scale)
+		putI32(w, v.Y.Offset)
+	end,
+	BrickColor = function(w, v)
+		putU32(w, v.Number)
+	end,
+	Color3 = function(w, v)
+		putF32(w, v.R)
+		putF32(w, v.G)
+		putF32(w, v.B)
+	end,
+	Vector2 = function(w, v)
+		putF32(w, v.X)
+		putF32(w, v.Y)
+	end,
+	Vector3 = function(w, v)
+		putF32(w, v.X)
+		putF32(w, v.Y)
+		putF32(w, v.Z)
+	end,
+	CFrame = function(w, v)
+		local components = { v:GetComponents() }
+		putF32(w, components[1])
+		putF32(w, components[2])
+		putF32(w, components[3])
+		putU8(w, 0)
+		for i = 4, 12 do
+			putF32(w, components[i])
 		end
+	end,
+	EnumItem = function(w, v)
+		putString(w, tostring(v.EnumType))
+		putU32(w, v.Value)
+	end,
+	NumberSequence = function(w, v)
+		local keypoints = v.Keypoints
+		putU32(w, #keypoints)
+		for _, keypoint in keypoints do
+			putF32(w, keypoint.Envelope)
+			putF32(w, keypoint.Time)
+			putF32(w, keypoint.Value)
+		end
+	end,
+	ColorSequence = function(w, v)
+		local keypoints = v.Keypoints
+		putU32(w, #keypoints)
+		for _, keypoint in keypoints do
+			putF32(w, 0)
+			putF32(w, keypoint.Time)
+			putF32(w, keypoint.Value.R)
+			putF32(w, keypoint.Value.G)
+			putF32(w, keypoint.Value.B)
+		end
+	end,
+	NumberRange = function(w, v)
+		putF32(w, v.Min)
+		putF32(w, v.Max)
+	end,
+	Rect = function(w, v)
+		putF32(w, v.Min.X)
+		putF32(w, v.Min.Y)
+		putF32(w, v.Max.X)
+		putF32(w, v.Max.Y)
+	end,
+	Font = function(w, v)
+		local okWeight, weight = pcall(index, v, "Weight")
+		local okStyle, style = pcall(index, v, "Style")
+		putU16(w, okWeight and weight and weight.Value or 400)
+		putU8(w, okStyle and style and style.Value or 0)
+		putString(w, v.Family)
+		putString(w, "")
+	end,
+}
+
+local function serializeAttributes(attributes, emptyValue)
+	local names = {}
+	for name, value in attributes do
+		if type(name) == "string" and ATTRIBUTE_IDS[typeof(value)] then
+			table.insert(names, name)
+		end
+	end
+	if #names == 0 then
+		return emptyValue
+	end
+	table.sort(names)
+	local w = newBytes(32 + #names * 32)
+	putU32(w, #names)
+	for _, name in names do
+		local value = attributes[name]
+		local kind = typeof(value)
+		putString(w, name)
+		putU8(w, ATTRIBUTE_IDS[kind])
+		ATTRIBUTE_WRITERS[kind](w, value)
+	end
+	return bytesOf(w)
+end
+
+--[[Computed]]--
+local TERRAIN_MATERIALS = {
+	"Grass", "Slate", "Concrete", "Brick", "Sand", "WoodPlanks", "Rock", "Glacier", "Snow", "Sandstone", "Mud",
+	"Basalt", "Ground", "CrackedLava", "Asphalt", "Cobblestone", "Ice", "LeafyGrass", "Salt", "Limestone", "Pavement",
+}
+
+local function readAttributes(inst)
+	return serializeAttributes(inst:GetAttributes(), "")
+end
+
+local function readTags(inst)
+	local tags = CollectionService:GetTags(inst)
+	if #tags == 0 then
+		return ""
+	end
+	return table.concat(tags, "\0")
+end
+
+local function readCollisionGroups()
+	local groups = game:GetService("PhysicsService"):GetRegisteredCollisionGroups()
+	local w = newBytes(16 + #groups * 24)
+	putU8(w, 1)
+	putU8(w, #groups)
+	for i, group in groups do
+		local name = group.name or group.Name or ""
+		local mask = tonumber(group.mask or group.Mask) or -1
+		if mask >= 2147483648 then
+			mask -= 4294967296
+		end
+		putU8(w, tonumber(group.id or group.Id) or (i - 1))
+		putU8(w, 4)
+		putI32(w, mask)
+		putU8(w, #name)
+		putRaw(w, name)
+	end
+	return bytesOf(w)
+end
+
+local function readMaterialColors(terrain)
+	local w = newBytes(6 + #TERRAIN_MATERIALS * 3)
+	for _ = 1, 6 do
+		putU8(w, 0)
+	end
+	for _, material in TERRAIN_MATERIALS do
+		local color = terrain:GetMaterialColor(Enum.Material[material])
+		putU8(w, math.clamp(math.floor(color.R * 255 + 0.5), 0, 255))
+		putU8(w, math.clamp(math.floor(color.G * 255 + 0.5), 0, 255))
+		putU8(w, math.clamp(math.floor(color.B * 255 + 0.5), 0, 255))
+	end
+	return bytesOf(w)
+end
+
+local function readPathPoints(path)
+	local points = path:GetControlPoints()
+	local w = newBytes(4 + #points * 49)
+	putU32(w, #points)
+	for _, point in points do
+		putU8(w, 0x23)
+		for _, udim2 in { point.Position, point.LeftTangent, point.RightTangent } do
+			putF32(w, udim2.X.Scale)
+			putI32(w, udim2.X.Offset)
+			putF32(w, udim2.Y.Scale)
+			putI32(w, udim2.Y.Offset)
+		end
+	end
+	return bytesOf(w)
+end
+
+--[[Fixes]]--
+local FIXES = {}
+
+local function addFix(class, name, read, last)
+	FIXES[name] = FIXES[name] or {}
+	table.insert(FIXES[name], { class = class, read = read, last = last })
+end
+
+local function alias(class, name, target)
+	addFix(class, name, function(inst)
+		return inst[target]
+	end)
+end
+
+addFix("Instance", "AttributesSerialize", readAttributes)
+addFix("Instance", "Tags", readTags)
+addFix("Workspace", "CollisionGroupData", readCollisionGroups)
+addFix("Terrain", "MaterialColors", readMaterialColors)
+addFix("Model", "ScaleFactor", function(inst)
+	return inst:GetScale()
+end)
+addFix("LocalizationTable", "Contents", function(inst)
+	return inst:GetContents()
+end)
+addFix("StyleRule", "PropertiesSerialize", function(inst)
+	return serializeAttributes(inst:GetProperties(), "\0\0\0\0")
+end)
+addFix("StyleQuery", "ConditionsSerialize", function(inst)
+	return serializeAttributes(inst:GetConditions(), "\0\0\0\0")
+end)
+addFix("Path2D", "PropertiesSerialize", readPathPoints, true)
+alias("Instance", "DefinesCapabilities", "Sandboxed")
+alias("Model", "WorldPivotData", "WorldPivot")
+alias("BasePart", "Color3uint8", "Color")
+alias("BasePart", "size", "Size")
+alias("BasePart", "MaterialVariantSerialized", "MaterialVariant")
+alias("Part", "shape", "Shape")
+alias("FormFactorPart", "formFactorRaw", "FormFactor")
+alias("TrussPart", "style", "Style")
+alias("MeshPart", "InitialSize", "MeshSize")
+alias("PartOperation", "InitialSize", "MeshSize")
+alias("TriangleMeshPart", "FluidFidelityInternal", "FluidFidelity")
+alias("Fire", "heat_xml", "Heat")
+alias("Fire", "size_xml", "Size")
+alias("Smoke", "size_xml", "Size")
+alias("Smoke", "opacity_xml", "Opacity")
+alias("Smoke", "riseVelocity_xml", "RiseVelocity")
+alias("Humanoid", "Health_XML", "Health")
+alias("Sound", "xmlRead_MaxDistance_3", "RollOffMaxDistance")
+alias("IntConstrainedValue", "value", "Value")
+alias("DoubleConstrainedValue", "value", "Value")
+alias("BallSocketConstraint", "MaxFrictionTorqueXml", "MaxFrictionTorque")
+alias("WeldConstraint", "Part0Internal", "Part0")
+alias("WeldConstraint", "Part1Internal", "Part1")
+alias("StarterPlayer", "AvatarJointUpgrade_Serialized", "AvatarJointUpgrade")
+alias("MaterialService", "Use2022MaterialsXml", "Use2022Materials")
+alias("Players", "MaxPlayersInternal", "MaxPlayers")
+alias("Players", "PreferredPlayersInternal", "PreferredPlayers")
+alias("PackageLink", "PackageIdSerialize", "PackageId")
+alias("PackageLink", "VersionIdSerialize", "VersionNumber")
+
+--[[Api]]--
+local Api = { classes = {}, inherited = {}, source = nil }
+
+local PROPERTY_SKIP = {
+	["Instance.UniqueId"] = true,
+	["Instance.HistoryId"] = true,
+	["LuaSourceContainer.ScriptGuid"] = true,
+}
+
+local PROPERTY_KEEP = {
+	["TriangleMeshPart.CollisionFidelity"] = true,
+}
+
+local FORCED_PROPERTIES = {
+	{ "Instance", "AttributesSerialize", "BinaryString" },
+	{ "Instance", "Tags", "BinaryString" },
+	{ "Workspace", "CollisionGroupData", "BinaryString" },
+	{ "Terrain", "MaterialColors", "BinaryString" },
+}
+
+local TRACKER = "https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/"
+
+local function compactDump(raw)
+	local ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not ok or type(decoded) ~= "table" or type(decoded.Classes) ~= "table" or #decoded.Classes == 0 then
+		return nil
+	end
+	local compact = {}
+	local hasSerialization = false
+	for _, class in decoded.Classes do
+		local flags = 0
+		for _, tag in class.Tags or {} do
+			if tag == "NotCreatable" then
+				flags += 1
+			elseif tag == "Service" then
+				flags += 2
+			end
+		end
+		local properties = {}
+		for _, member in class.Members or {} do
+			if member.MemberType ~= "Property" then
+				continue
+			end
+			local serialization = member.Serialization
+			if type(serialization) == "table" then
+				hasSerialization = true
+			end
+			local key = class.Name .. "." .. member.Name
+			if PROPERTY_SKIP[key] then
+				continue
+			end
+			if not (PROPERTY_KEEP[key] or (type(serialization) == "table" and serialization.CanSave and serialization.CanLoad)) then
+				continue
+			end
+			local hidden, preferred = 0, ""
+			for _, tag in member.Tags or {} do
+				if tag == "NotScriptable" then
+					hidden = 1
+				elseif type(tag) == "table" and type(tag.PreferredDescriptorName) == "string" then
+					preferred = tag.PreferredDescriptorName
+				end
+			end
+			local valueType = member.ValueType or {}
+			table.insert(properties, { member.Name, valueType.Name or "", valueType.Category or "", hidden, preferred })
+		end
+		compact[class.Name] = { class.Superclass or "", flags, properties }
+	end
+	if not hasSerialization or not compact.Instance then
+		return nil
+	end
+	return compact
+end
+
+function Api.isA(className, baseName)
+	local class = Api.classes[className]
+	while class do
+		if class.Name == baseName then
+			return true
+		end
+		class = Api.classes[class.Superclass]
+	end
+	return false
+end
+
+local function newProperty(name, valueType, category, hidden, preferred, owner)
+	return {
+		Name = name,
+		Type = valueType,
+		Category = category,
+		Hidden = hidden,
+		Preferred = preferred,
+		Owner = owner,
+		fixFails = 0,
+		directFails = 0,
+		hiddenFails = 0,
+	}
+end
+
+function Api.build(compact)
+	local classes = {}
+	for name, data in compact do
+		local own = {}
+		for i, p in data[3] do
+			own[i] = newProperty(p[1], p[2], p[3], p[4] == 1, p[5] ~= "" and p[5] or nil, name)
+		end
+		classes[name] = {
+			Name = name,
+			Superclass = data[1],
+			NotCreatable = data[2] % 2 == 1,
+			Service = data[2] >= 2,
+			Own = own,
+		}
+	end
+	Api.classes = classes
+	table.clear(Api.inherited)
+
+	for _, forced in FORCED_PROPERTIES do
+		local class = classes[forced[1]]
+		if class then
+			local exists = false
+			for _, prop in Api.propsOf(forced[1]) do
+				if prop.Name == forced[2] then
+					exists = true
+					break
+				end
+			end
+			if not exists then
+				table.insert(class.Own, newProperty(forced[2], forced[3], "Primitive", true, nil, forced[1]))
+			end
+		end
+	end
+	table.clear(Api.inherited)
+
+	for className, class in classes do
+		for _, prop in class.Own do
+			local fixes = FIXES[prop.Name]
+			if fixes then
+				for _, entry in fixes do
+					if Api.isA(className, entry.class) or Api.isA(entry.class, className) then
+						prop.Fix = entry
+						break
+					end
+				end
+			end
+		end
+	end
+end
+
+function Api.propsOf(className)
+	local cached = Api.inherited[className]
+	if cached then
+		return cached
+	end
+	local list, seen = {}, {}
+	local class = Api.classes[className]
+	while class do
+		for _, prop in class.Own do
+			if not seen[prop.Name] then
+				seen[prop.Name] = true
+				table.insert(list, prop)
+			end
+		end
+		class = Api.classes[class.Superclass]
+	end
+	Api.inherited[className] = list
+	return list
+end
+
+function Api.load(setStatus)
+	local clientVersion = "unknown"
+	pcall(function()
+		clientVersion = version()
+	end)
+	local cacheFile = DATA_FOLDER .. "/api-" .. string.gsub(clientVersion, "[^%w%.]", "") .. ".json"
+
+	if Env.isfile and Env.readfile then
+		local ok, raw = pcall(function()
+			return Env.isfile(cacheFile) and Env.readfile(cacheFile)
+		end)
+		if ok and type(raw) == "string" and raw ~= "" then
+			local okDecode, compact = pcall(HttpService.JSONDecode, HttpService, raw)
+			if okDecode and type(compact) == "table" and compact.Instance then
+				Api.build(compact)
+				Api.source = "cache"
+				return true
+			end
+		end
+	end
+
+	setStatus("Downloading API dump")
+	local sources = {}
+	local minor = string.match(clientVersion, "^%d+%.(%d+)")
+	if minor then
+		local history = httpGet("https://setup.rbxcdn.com/DeployHistory.txt")
+		if history then
+			local lines = string.split(history, "\n")
+			for i = #lines, 1, -1 do
+				local line = lines[i]
+				local hash = string.match(line, "Studio64 (version%-%x+)")
+				if hash and string.match(line, "file version: %d+, (%d+),") == minor then
+					table.insert(sources, "https://setup.rbxcdn.com/" .. hash .. "-Full-API-Dump.json")
+					table.insert(sources, "https://setup.rbxcdn.com/" .. hash .. "-API-Dump.json")
+					break
+				end
+			end
+		end
+	end
+	table.insert(sources, TRACKER .. "Full-API-Dump.json")
+	table.insert(sources, TRACKER .. "API-Dump.json")
+
+	for _, url in sources do
+		local raw = httpGet(url)
+		local compact = raw and compactDump(raw)
+		if compact then
+			Api.build(compact)
+			Api.source = url
+			if Env.writefile then
+				pcall(function()
+					if Env.makefolder and not (Env.isfolder and Env.isfolder(DATA_FOLDER)) then
+						Env.makefolder(DATA_FOLDER)
+					end
+					Env.writefile(cacheFile, HttpService:JSONEncode(compact))
+				end)
+			end
+			return true
+		end
+	end
+	return false
+end
+
+--[[Reading]]--
+local VALUE_TYPEOF = {
+	bool = "boolean",
+	int = "number",
+	int64 = "number",
+	float = "number",
+	double = "number",
+	string = "string",
+	ProtectedString = "string",
+	BinaryString = "string",
+	SharedString = "string",
+	ContentId = "string",
+	Content = "Content",
+	Vector2 = "Vector2",
+	Vector3 = "Vector3",
+	Vector2int16 = "Vector2int16",
+	Vector3int16 = "Vector3int16",
+	CFrame = "CFrame",
+	OptionalCoordinateFrame = "CFrame",
+	Color3 = "Color3",
+	Color3uint8 = "Color3",
+	BrickColor = "BrickColor",
+	UDim = "UDim",
+	UDim2 = "UDim2",
+	Rect = "Rect",
+	NumberRange = "NumberRange",
+	NumberSequence = "NumberSequence",
+	ColorSequence = "ColorSequence",
+	PhysicalProperties = "PhysicalProperties",
+	Ray = "Ray",
+	Faces = "Faces",
+	Axes = "Axes",
+	Font = "Font",
+	SecurityCapabilities = "SecurityCapabilities",
+}
+
+local NILLABLE = { OptionalCoordinateFrame = true, PhysicalProperties = true }
+
+local function typeMatches(prop, value)
+	if value == nil then
+		return prop.Category == "Class" or NILLABLE[prop.Type] == true
+	end
+	local kind = typeof(value)
+	if prop.Category == "Enum" then
+		return kind == "EnumItem" or kind == "number"
+	elseif prop.Category == "Class" then
+		return kind == "Instance"
+	end
+	local expected = VALUE_TYPEOF[prop.Type]
+	if not expected or expected == kind then
+		return true
+	end
+	return kind == "buffer" and expected == "string"
+end
+
+local function readProperty(ctx, inst, prop, quiet)
+	local fix = prop.Fix
+	if fix and not fix.last and not prop.fixDead then
+		local ok, value = pcall(fix.read, inst)
+		if ok then
+			return value
+		end
+		if not quiet then
+			prop.fixFails += 1
+			prop.fixDead = prop.fixFails > 4
+		end
+	end
+
+	if not prop.Hidden and not prop.directDead then
+		local ok, value = pcall(index, inst, prop.Name)
+		if ok then
+			return value
+		end
+		if not quiet then
+			prop.directFails += 1
+			prop.directDead = prop.directFails > 4
+		end
+	end
+
+	local hidden = ctx.hidden
+	if hidden and not prop.hiddenDead and not (prop.Category == "Class" and ctx.noHiddenRefs) then
+		local ok, value = pcall(hidden, inst, prop.Name)
+		if ok and typeMatches(prop, value) then
+			if type(value) == "buffer" then
+				value = buffer.tostring(value)
+			end
+			return value
+		end
+		if not quiet then
+			prop.hiddenFails += 1
+			prop.hiddenDead = prop.hiddenFails > 8
+		end
+	end
+
+	if prop.Preferred then
+		local ok, value = pcall(index, inst, prop.Preferred)
+		if ok then
+			return value
+		end
+	end
+
+	if fix and fix.last then
+		local ok, value = pcall(fix.read, inst)
+		if ok then
+			return value
+		end
+	end
+
+	if ctx.ugc then
+		local ok, value = pcall(ctx.ugc.GetPropertyValue, ctx.ugc, inst, prop.Name)
+		if ok and value ~= nil and typeMatches(prop, value) then
+			return value
+		end
+	end
+
+	return NONE
+end
+
+local function defaultValue(ctx, className, prop)
+	local entry = ctx.defaults[className]
+	if entry == nil then
+		entry = false
+		local class = Api.classes[className]
+		if class and not class.NotCreatable and not class.Service then
+			local ok, inst = pcall(Instance.new, className)
+			if ok then
+				entry = { inst = inst, values = {} }
+			end
+		end
+		ctx.defaults[className] = entry
+	end
+	if not entry then
+		return NONE
+	end
+	local value = entry.values[prop]
+	if value == nil then
+		value = readProperty(ctx, entry.inst, prop, true)
+		if value == nil then
+			value = NIL
+		end
+		entry.values[prop] = value
+	end
+	return value
+end
+
+--[[Xml]]--
+local ENTITIES = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }
+for code = 1, 31 do
+	if code ~= 9 and code ~= 10 then
+		ENTITIES[string.char(code)] = "&#" .. code .. ";"
+	end
+end
+
+local function xmlText(s)
+	if string.find(s, "\0", 1, true) then
+		s = string.gsub(s, "\0", "")
+	end
+	if string.find(s, "[\1-\8\11-\31]") then
+		return (string.gsub(s, '[&<>"\1-\8\11-\31]', ENTITIES))
+	end
+	if string.find(s, "[&<>]") then
+		return "<![CDATA[" .. (string.gsub(s, "%]%]>", "]]]]><![CDATA[>")) .. "]]>"
+	end
+	return s
+end
+
+local function xmlAttribute(s)
+	return (string.gsub(string.gsub(s, "\0", ""), '[&<>"\1-\8\11-\31]', ENTITIES))
+end
+
+local function f32(n)
+	if n ~= n then
+		return "NAN"
+	elseif n == math.huge then
+		return "INF"
+	elseif n == -math.huge then
+		return "-INF"
+	end
+	return string.format("%.9g", n)
+end
+
+local function f64(n)
+	if n ~= n then
+		return "NAN"
+	elseif n == math.huge then
+		return "INF"
+	elseif n == -math.huge then
+		return "-INF"
+	end
+	return tostring(n)
+end
+
+local function int(n)
+	if n ~= n or n == math.huge or n == -math.huge then
+		return "0"
+	end
+	return string.format("%d", n // 1)
+end
+
+local function xyz(x, y, z, fmt)
+	local text = "<X>" .. fmt(x) .. "</X><Y>" .. fmt(y) .. "</Y>"
+	if z then
+		text ..= "<Z>" .. fmt(z) .. "</Z>"
+	end
+	return text
+end
+
+local function cframeText(v)
+	local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = v:GetComponents()
+	return xyz(x, y, z, f32)
+		.. "<R00>" .. f32(r00) .. "</R00><R01>" .. f32(r01) .. "</R01><R02>" .. f32(r02)
+		.. "</R02><R10>" .. f32(r10) .. "</R10><R11>" .. f32(r11) .. "</R11><R12>" .. f32(r12)
+		.. "</R12><R20>" .. f32(r20) .. "</R20><R21>" .. f32(r21) .. "</R21><R22>" .. f32(r22) .. "</R22>"
+end
+
+local function udimText(scaleTag, offsetTag, v)
+	return "<" .. scaleTag .. ">" .. f32(v.Scale) .. "</" .. scaleTag .. "><" .. offsetTag .. ">" .. int(v.Offset) .. "</" .. offsetTag .. ">"
+end
+
+local function anonymize(ctx, s)
+	local anon = ctx.anon
+	if not anon then
+		return s
+	end
+	s = string.gsub(s, anon.idPattern, anon.id)
+	return (string.gsub(s, anon.namePattern, anon.name))
+end
+
+local ENCODERS = {
+	bool = function(v)
+		return "bool", v and "true" or "false"
+	end,
+	int = function(v)
+		return "int", int(v)
+	end,
+	int64 = function(v)
+		return "int64", int(v)
+	end,
+	float = function(v)
+		return "float", f32(v)
+	end,
+	double = function(v)
+		return "double", f64(v)
+	end,
+	string = function(v, ctx)
+		return "string", xmlText(anonymize(ctx, v))
+	end,
+	ProtectedString = function(v)
+		return "ProtectedString", xmlText(v)
+	end,
+	BinaryString = function(v)
+		return "BinaryString", v == "" and "" or base64(v)
+	end,
+	SharedString = function(v, ctx)
+		return "SharedString", ctx.shareString(v)
+	end,
+	ContentId = function(v)
+		if v == "" then
+			return "Content", "<null></null>"
+		end
+		return "Content", "<url>" .. xmlText(v) .. "</url>"
+	end,
+	Content = function(v)
+		local sourceType = v.SourceType
+		if sourceType == Enum.ContentSourceType.None then
+			return "Content", "<null></null>"
+		elseif sourceType == Enum.ContentSourceType.Uri then
+			return "Content", "<uri>" .. xmlText(v.Uri) .. "</uri>"
+		end
+		return nil
+	end,
+	Vector2 = function(v)
+		return "Vector2", xyz(v.X, v.Y, nil, f32)
+	end,
+	Vector3 = function(v)
+		return "Vector3", xyz(v.X, v.Y, v.Z, f32)
+	end,
+	Vector2int16 = function(v)
+		return "Vector2int16", xyz(v.X, v.Y, nil, int)
+	end,
+	Vector3int16 = function(v)
+		return "Vector3int16", xyz(v.X, v.Y, v.Z, int)
+	end,
+	CFrame = function(v)
+		return "CoordinateFrame", cframeText(v)
+	end,
+	OptionalCoordinateFrame = function(v)
+		if v == nil then
+			return nil
+		end
+		return "OptionalCoordinateFrame", "<CFrame>" .. cframeText(v) .. "</CFrame>"
+	end,
+	Color3 = function(v)
+		return "Color3", "<R>" .. f32(v.R) .. "</R><G>" .. f32(v.G) .. "</G><B>" .. f32(v.B) .. "</B>"
+	end,
+	Color3uint8 = function(v)
+		local r = math.clamp(math.floor(v.R * 255 + 0.5), 0, 255)
+		local g = math.clamp(math.floor(v.G * 255 + 0.5), 0, 255)
+		local b = math.clamp(math.floor(v.B * 255 + 0.5), 0, 255)
+		return "Color3uint8", int(4278190080 + r * 65536 + g * 256 + b)
+	end,
+	BrickColor = function(v)
+		return "BrickColor", int(v.Number)
+	end,
+	UDim = function(v)
+		return "UDim", udimText("S", "O", v)
+	end,
+	UDim2 = function(v)
+		return "UDim2", udimText("XS", "XO", v.X) .. udimText("YS", "YO", v.Y)
+	end,
+	Rect = function(v)
+		return "Rect2D", "<min>" .. xyz(v.Min.X, v.Min.Y, nil, f32) .. "</min><max>" .. xyz(v.Max.X, v.Max.Y, nil, f32) .. "</max>"
+	end,
+	NumberRange = function(v)
+		return "NumberRange", f32(v.Min) .. " " .. f32(v.Max) .. " "
+	end,
+	NumberSequence = function(v)
+		local parts = {}
+		for _, keypoint in v.Keypoints do
+			table.insert(parts, f32(keypoint.Time) .. " " .. f32(keypoint.Value) .. " " .. f32(keypoint.Envelope) .. " ")
+		end
+		return "NumberSequence", table.concat(parts)
+	end,
+	ColorSequence = function(v)
+		local parts = {}
+		for _, keypoint in v.Keypoints do
+			local c = keypoint.Value
+			table.insert(parts, f32(keypoint.Time) .. " " .. f32(c.R) .. " " .. f32(c.G) .. " " .. f32(c.B) .. " 0 ")
+		end
+		return "ColorSequence", table.concat(parts)
+	end,
+	PhysicalProperties = function(v)
+		if v == nil then
+			return "PhysicalProperties", "<CustomPhysics>false</CustomPhysics>"
+		end
+		local text = "<CustomPhysics>true</CustomPhysics><Density>" .. f32(v.Density) .. "</Density><Friction>" .. f32(v.Friction)
+			.. "</Friction><Elasticity>" .. f32(v.Elasticity) .. "</Elasticity><FrictionWeight>" .. f32(v.FrictionWeight)
+			.. "</FrictionWeight><ElasticityWeight>" .. f32(v.ElasticityWeight) .. "</ElasticityWeight>"
+		local ok, absorption = pcall(index, v, "AcousticAbsorption")
+		if ok and type(absorption) == "number" then
+			text ..= "<AcousticAbsorption>" .. f32(absorption) .. "</AcousticAbsorption>"
+		end
+		return "PhysicalProperties", text
+	end,
+	Ray = function(v)
+		local o, d = v.Origin, v.Direction
+		return "Ray", "<origin>" .. xyz(o.X, o.Y, o.Z, f32) .. "</origin><direction>" .. xyz(d.X, d.Y, d.Z, f32) .. "</direction>"
+	end,
+	Faces = function(v)
+		local bits = (v.Right and 1 or 0) + (v.Top and 2 or 0) + (v.Back and 4 or 0) + (v.Left and 8 or 0) + (v.Bottom and 16 or 0) + (v.Front and 32 or 0)
+		return "Faces", "<faces>" .. bits .. "</faces>"
+	end,
+	Axes = function(v)
+		local bits = (v.X and 1 or 0) + (v.Y and 2 or 0) + (v.Z and 4 or 0)
+		return "Axes", "<axes>" .. bits .. "</axes>"
+	end,
+	Font = function(v)
+		local okWeight, weight = pcall(index, v, "Weight")
+		local okStyle, style = pcall(index, v, "Style")
+		return "Font", "<Family><url>" .. xmlText(v.Family) .. "</url></Family><Weight>"
+			.. (okWeight and weight and weight.Value or 400) .. "</Weight><Style>"
+			.. (okStyle and style and style.Name or "Normal") .. "</Style>"
+	end,
+}
+
+local function encodeValue(ctx, prop, value)
+	local category = prop.Category
+	if category == "Class" then
+		if value == nil then
+			return "Ref", "null"
+		end
+		if typeof(value) ~= "Instance" then
+			return nil
+		end
+		local ref = ctx.refs[value]
+		if not ref or (ctx.converted[value] and prop.Type ~= "Instance") then
+			return "Ref", "null"
+		end
+		return "Ref", ref
+	elseif category == "Enum" then
+		local kind = typeof(value)
+		if kind == "EnumItem" then
+			return "token", tostring(value.Value)
+		elseif kind == "number" then
+			return "token", int(value)
+		end
+		return nil
+	end
+	local encoder = ENCODERS[prop.Type]
+	if not encoder then
+		return nil
+	end
+	return encoder(value, ctx)
+end
+
+--[[Status]]--
+local Status = {}
+
+local function makeLabel(parent, text, size, font, color, position, frameSize, alignment)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextSize = size
+	label.Font = font
+	label.TextColor3 = color
+	label.Position = position
+	label.Size = frameSize
+	label.TextXAlignment = alignment or Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Center
+	label.TextTruncate = Enum.TextTruncate.AtEnd
+	label.Parent = parent
+	return label
+end
+
+local function randomName()
+	local chars = table.create(16)
+	for i = 1, 16 do
+		chars[i] = string.char(math.random(97, 122))
+	end
+	return table.concat(chars)
+end
+
+function Status.create()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = randomName()
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 2147483647
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	pcall(function()
+		gui.OnTopOfCoreBlur = true
+	end)
+
+	local card = Instance.new("CanvasGroup")
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(300, 62)
+	card.BackgroundColor3 = Color3.fromRGB(16, 17, 22)
+	card.BackgroundTransparency = 0.05
+	card.GroupTransparency = 1
+	card.BorderSizePixel = 0
+	card.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Transparency = 0.9
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = card
+
+	local title = makeLabel(card, NAME, 14, Enum.Font.GothamBold, Color3.fromRGB(236, 239, 246), UDim2.fromOffset(14, 8), UDim2.new(1, -90, 0, 18))
+	local percent = makeLabel(card, "", 12, Enum.Font.GothamMedium, Color3.fromRGB(130, 140, 162), UDim2.new(1, -74, 0, 8), UDim2.fromOffset(60, 18), Enum.TextXAlignment.Right)
+	local line = makeLabel(card, "Starting", 12, Enum.Font.Gotham, Color3.fromRGB(168, 175, 192), UDim2.fromOffset(14, 27), UDim2.new(1, -28, 0, 16))
+
+	local track = Instance.new("Frame")
+	track.Position = UDim2.fromOffset(14, 49)
+	track.Size = UDim2.new(1, -28, 0, 4)
+	track.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	track.BackgroundTransparency = 0.9
+	track.BorderSizePixel = 0
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(0, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(96, 140, 255)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local parented = false
+	if Env.gethui then
+		parented = pcall(function()
+			gui.Parent = Env.gethui()
+		end)
+	end
+	if not parented and Env.protectgui then
+		pcall(Env.protectgui, gui)
+	end
+	if not parented then
+		parented = pcall(function()
+			gui.Parent = game:GetService("CoreGui")
+		end)
+	end
+	if not parented then
+		local player = Players.LocalPlayer
+		parented = player ~= nil and pcall(function()
+			gui.Parent = player:WaitForChild("PlayerGui", 5)
+		end)
+	end
+	if not parented then
+		gui:Destroy()
+		return nil
+	end
+
+	TweenService:Create(card, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+	return { gui = gui, card = card, title = title, percent = percent, line = line, fill = fill }
+end
+
+function Status.set(status, text, progress)
+	if not status then
+		return
+	end
+	status.line.Text = text
+	if progress then
+		progress = math.clamp(progress, 0, 1)
+		status.fill.Size = UDim2.fromScale(progress, 1)
+		status.percent.Text = math.floor(progress * 100) .. "%"
+	else
+		status.percent.Text = ""
+	end
+end
+
+function Status.finish(status, ok, text)
+	if not status then
+		return
+	end
+	status.title.Text = ok and NAME .. "  ·  Saved" or NAME .. "  ·  Failed"
+	status.line.Text = text
+	status.percent.Text = ok and "100%" or ""
+	status.fill.Size = UDim2.fromScale(1, 1)
+	status.fill.BackgroundColor3 = ok and Color3.fromRGB(86, 204, 140) or Color3.fromRGB(235, 87, 87)
+	task.delay(ok and 6 or 10, function()
+		local tween = TweenService:Create(status.card, TweenInfo.new(0.35), { GroupTransparency = 1 })
+		tween:Play()
+		tween.Completed:Wait()
+		status.gui:Destroy()
+	end)
+end
+
+--[[Decompiler]]--
+local function loadModule(url)
+	if not Env.loadstring then
+		return nil
+	end
+	local source = httpGet(url)
+	if not source then
+		return nil
+	end
+	local ok, chunk = pcall(Env.loadstring, source)
+	if not ok or type(chunk) ~= "function" then
+		return nil
+	end
+	local okRun, result = pcall(chunk)
+	return okRun and result or nil
+end
+
+local function resolveDecompiler(option, timeLimit)
+	local module = option
+	if type(option) == "string" and option ~= "" then
+		module = loadModule(option)
+	end
+	if module == nil then
+		module = genv.AetherDecompiler
+	end
+	if module == nil and DEFAULT_DECOMPILER_URL ~= "" then
+		module = loadModule(DEFAULT_DECOMPILER_URL)
+	end
+	if type(module) == "table" and type(module.decompile) == "function" then
+		local decompileBytecode = module.decompile
+		return function(bytecode, inst)
+			return decompileBytecode(bytecode, { header = false, cache = false, timeLimit = timeLimit, scriptName = inst.Name })
+		end, "Aether Decompiler " .. tostring(module.Version or ""), true
+	end
+	if type(option) == "function" then
+		return function(_, inst)
+			return option(inst)
+		end, "custom", false
+	end
+	if Env.decompile then
+		local executorDecompile = Env.decompile
+		return function(_, inst)
+			return executorDecompile(inst)
+		end, "executor", false
+	end
+	return nil, "none", true
+end
+
+--[[Options]]--
+local DEFAULTS = {
+	FileName = false,
+	Folder = "",
+	Mode = "optimized",
+	Object = false,
+	IsModel = "auto",
+	ExtraInstances = {},
+	Decompile = true,
+	Decompiler = false,
+	DecompileTimeout = 15,
+	DecompileIgnore = {},
+	SaveBytecode = false,
+	ScriptCache = true,
+	IgnoreDefaultProperties = true,
+	IgnoreList = { "CoreGui", "CorePackages", "RobloxPluginGuiService", "RobloxReplicatedStorage" },
+	IgnoreProperties = {},
+	SaveNotArchivable = true,
+	RemovePlayerCharacters = true,
+	IsolateLocalPlayer = false,
+	IsolatePlayers = false,
+	NilInstances = false,
+	SkipDefaultPlayerScripts = true,
+	SkipDefaultChat = true,
+	Unions = "auto",
+	SharedStrings = "auto",
+	HiddenProperties = true,
+	HiddenRefs = true,
+	UGCFallback = false,
+	AntiIdle = true,
+	SafeMode = false,
+	ShowStatus = true,
+	Callback = false,
+	StreamWrite = "auto",
+	AvoidOverwrite = true,
+	Anonymous = false,
+	Info = false,
+	Debug = false,
+}
+
+local ALIASES = {
+	noscripts = { "Decompile", function(v) return not v end },
+	timeout = { "DecompileTimeout" },
+	filepath = { "FileName" },
+	instancesblacklist = { "IgnoreList" },
+	ignoredefaultprops = { "IgnoreDefaultProperties" },
+	ignorenotarchivable = { "SaveNotArchivable" },
+	ignorearchivable = { "SaveNotArchivable" },
+	saveplayers = { "IsolatePlayers" },
+	isolateplayergui = { "IsolateLocalPlayer" },
+	treatunionsasparts = { "Unions", function(v) return v and "parts" or "auto" end },
+	ignoresharedstrings = { "SharedStrings", function(v) return not v end },
+	ignorespecialproperties = { "HiddenProperties", function(v) return not v end },
+	savecallback = { "Callback" },
+	readme = { "Info" },
+}
+
+local CANONICAL = {}
+for key in DEFAULTS do
+	CANONICAL[string.lower(key)] = key
+end
+
+local function readOptions(a, b)
+	local options = {}
+	for key, value in DEFAULTS do
+		options[key] = type(value) == "table" and table.clone(value) or value
+	end
+
+	local user
+	if typeof(a) == "Instance" then
+		user = type(b) == "table" and b or {}
+		if a == game then
+			options.Mode = "full"
+		else
+			options.Object = a
+		end
+	elseif type(a) == "table" and typeof(a[1]) == "Instance" then
+		user = type(b) == "table" and b or {}
+		options.ExtraInstances = table.clone(a)
+		options.Mode = "none"
+		options.IsModel = true
+	else
+		user = type(a) == "table" and a or (type(b) == "table" and b) or {}
+	end
+
+	for key, value in user do
+		if type(key) ~= "string" then
+			continue
+		end
+		local lower = string.lower(key)
+		local canonical = CANONICAL[lower]
+		if canonical then
+			options[canonical] = value
+		else
+			local aliasEntry = ALIASES[lower]
+			if aliasEntry then
+				options[aliasEntry[1]] = aliasEntry[2] and aliasEntry[2](value) or value
+			end
+		end
+	end
+
+	if options.Object == game then
+		options.Object = false
+		options.Mode = "full"
+	end
+	if options.IsModel == "auto" then
+		options.IsModel = options.Object ~= false
+	end
+	if type(options.Mode) == "string" then
+		options.Mode = string.lower(options.Mode)
+	end
+	return options
+end
+
+--[[Collect]]--
+local SCRIPT_CLASSES = { LocalScript = true, ModuleScript = true, Script = true }
+local UNION_CLASSES = { UnionOperation = true, IntersectOperation = true }
+local ALWAYS_SKIP = { TouchTransmitter = true }
+
+local DEFAULT_PLAYER_SCRIPTS = {
+	PlayerModule = "ModuleScript",
+	PlayerScriptsLoader = "LocalScript",
+	RbxCharacterSounds = "LocalScript",
+	ChatScript = "LocalScript",
+	BubbleChat = "LocalScript",
+}
+
+local CONVERT = {
+	Player = false,
+	PlayerGui = "Folder",
+	PlayerScripts = "Folder",
+	PlayerMouse = false,
+	InputObject = false,
+	AnimationTrack = false,
+	ScreenshotHud = false,
+	StudioData = false,
+	TextChatMessage = "Folder",
+	TextSource = "Folder",
+	Translator = "Folder",
+	LodDataEntity = "Folder",
+	LodDataService = "Folder",
+	Dragger = "Folder",
+	AdvancedDragger = "Folder",
+	CloudLocalizationTable = "LocalizationTable",
+	Platform = "Part",
+	Status = "Model",
+}
+
+local OPTIMIZED_SERVICES = {
+	"Workspace", "Players", "Lighting", "MaterialService", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
+	"ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams", "SoundService", "Chat", "TextChatService",
+	"LocalizationService", "JointsService",
+}
+
+local NIL_HOLDERS = {
+	{ "Attachment", "Part", "Attachments" },
+	{ "Animator", "AnimationController", "Animators" },
+	{ "BaseWrap", "MeshPart", "Wraps" },
+}
+
+local function tick(ctx)
+	local now = os.clock()
+	if now - ctx.lastYield > 0.025 then
+		if ctx.onYield then
+			ctx.onYield()
+		end
+		RunService.Heartbeat:Wait()
+		ctx.lastYield = os.clock()
+	end
+end
+
+local function newRef(ctx, key)
+	ctx.refCount += 1
+	local ref = "RBX" .. string.format("%X", ctx.refCount)
+	ctx.refs[key] = ref
+	return ref
+end
+
+local function virtualNode(ctx, className, name, extra)
+	return { virtual = true, class = className, name = name, extra = extra, ref = newRef(ctx, {}), children = {} }
+end
+
+local function buildMatcher(list)
+	local matcher = {}
+	for key, value in list do
+		if type(key) == "number" then
+			if typeof(value) == "Instance" or type(value) == "string" then
+				matcher[value] = true
+			end
+		elseif type(key) == "string" then
+			if value == true then
+				matcher[key] = true
+			elseif value == false then
+				matcher[key] = "self"
+			elseif type(value) == "table" then
+				local names = {}
+				for _, name in value do
+					names[name] = true
+				end
+				matcher[key] = names
+			end
+		elseif typeof(key) == "Instance" then
+			matcher[key] = value == false and "self" or true
+		end
+	end
+	return matcher
+end
+
+local function matches(matcher, inst, className)
+	local direct = matcher[inst]
+	if direct ~= nil then
+		return direct
+	end
+	local byClass = matcher[className]
+	if byClass == true or byClass == "self" then
+		return byClass
+	end
+	if type(byClass) == "table" and byClass[inst.Name] then
+		return true
+	end
+	return nil
+end
+
+local function isIgnored(ctx, inst, className)
+	if ALWAYS_SKIP[className] or ctx.characters[inst] then
+		return true
+	end
+	if matches(ctx.ignore, inst, className) then
+		return true
+	end
+	if not ctx.options.SaveNotArchivable and not inst.Archivable then
+		return true
+	end
+	if ctx.options.SkipDefaultPlayerScripts and DEFAULT_PLAYER_SCRIPTS[inst.Name] == className then
+		local parent = inst.Parent
+		if parent and (parent.ClassName == "StarterPlayerScripts" or parent.ClassName == "PlayerScripts") then
+			return true
+		end
+	end
+	return false
+end
+
+local function unionHasData(ctx, inst)
+	local hidden = ctx.hidden
+	if not hidden then
+		return false
+	end
+	for _, name in { "AssetId", "MeshData", "ChildData", "MeshData2", "ChildData2" } do
+		if (name == "MeshData2" or name == "ChildData2") and not ctx.sharedStrings then
+			continue
+		end
+		local ok, value = pcall(hidden, inst, name)
+		if ok and ((type(value) == "string" and #value > 0) or (type(value) == "buffer" and buffer.len(value) > 0)) then
+			return true
+		end
+	end
+	return false
+end
+
+local function resolveClass(ctx, inst, className)
+	if UNION_CLASSES[className] then
+		local mode = ctx.options.Unions
+		if mode == "parts" or (mode == "auto" and not unionHasData(ctx, inst)) then
+			return "Part", className
+		end
+		return className
+	end
+	local convert = ctx.convert[className]
+	if convert ~= nil then
+		if convert == false then
+			return nil
+		end
+		return convert, className
+	end
+	if not Api.classes[className] then
+		return "Folder", className
+	end
+	return className
+end
+
+local function collect(ctx, inst)
+	tick(ctx)
+	if ctx.refs[inst] then
+		return nil
+	end
+	local className = inst.ClassName
+	if isIgnored(ctx, inst, className) then
+		return nil
+	end
+	local saveClass, originalClass = resolveClass(ctx, inst, className)
+	if not saveClass then
+		return nil
+	end
+
+	local node = { inst = inst, class = saveClass, originalClass = originalClass, ref = newRef(ctx, inst), children = {} }
+	if originalClass then
+		ctx.converted[inst] = true
+	end
+	ctx.found += 1
+
+	local ignoreMatch = matches(ctx.decompileIgnore, inst, className)
+	if SCRIPT_CLASSES[className] and saveClass == className then
+		node.isScript = true
+		node.skipDecompile = ctx.decompileIgnoring > 0 or ignoreMatch ~= nil
+		table.insert(ctx.scripts, node)
+	end
+
+	local deep = ignoreMatch == true
+	if deep then
+		ctx.decompileIgnoring += 1
+	end
+	local ok, children = pcall(inst.GetChildren, inst)
+	if ok then
+		for _, child in children do
+			local childNode = collect(ctx, child)
+			if childNode then
+				table.insert(node.children, childNode)
+			end
+		end
+	end
+	if deep then
+		ctx.decompileIgnoring -= 1
+	end
+	return node
+end
+
+local function collectChildren(ctx, holder, inst)
+	local ok, children = pcall(inst.GetChildren, inst)
+	if not ok then
+		return
+	end
+	for _, child in children do
+		local node = collect(ctx, child)
+		if node then
+			table.insert(holder.children, node)
+		end
+	end
+end
+
+--[[Scripts]]--
+local SERVER_NOTE = "-- Server-side script: its code never reaches the client, so it can't be saved."
+
+local function scriptSource(ctx, node)
+	local inst = node.inst
+	if inst.ClassName == "Script" then
+		local ok, context = pcall(index, inst, "RunContext")
+		if not (ok and context == Enum.RunContext.Client) then
+			ctx.stats.server += 1
+			return SERVER_NOTE
+		end
+	end
+	if node.skipDecompile then
+		ctx.stats.skipped += 1
+		return "-- Skipped by DecompileIgnore"
+	end
+
+	local bytecode
+	if Env.getscriptbytecode then
+		local ok, result = runWithTimeout(5, Env.getscriptbytecode, inst)
+		if ok and type(result) == "string" then
+			bytecode = result
+		elseif ok and type(result) == "buffer" then
+			bytecode = buffer.tostring(result)
+		end
+	end
+
+	if not bytecode or bytecode == "" then
+		local okSource, source = pcall(index, inst, "Source")
+		if okSource and type(source) == "string" and source ~= "" then
+			return source
+		end
+		if bytecode == "" then
+			return "-- Empty script"
+		end
+		if not ctx.decompiler or ctx.needsBytecode ~= false then
+			ctx.stats.failed += 1
+			return "-- Could not read this script's bytecode"
+		end
+	end
+
+	if bytecode and string.byte(bytecode, 1) == 0 then
+		return "-- This script has a compile error:\n-- " .. string.gsub(string.sub(bytecode, 2), "\n", "\n-- ")
+	end
+
+	local prefix = ""
+	if bytecode and ctx.options.SaveBytecode then
+		prefix = "-- Bytecode (base64): " .. base64(bytecode) .. "\n\n"
+	end
+
+	if not ctx.options.Decompile then
+		return prefix .. "-- Decompiling is turned off"
+	end
+	if not ctx.decompiler then
+		return prefix .. "-- No decompiler available"
+	end
+
+	if bytecode then
+		local cached = ctx.scriptCache[bytecode]
+		if cached then
+			ctx.stats.cached += 1
+			return prefix .. cached
+		end
+	end
+
+	local ok, output = runWithTimeout(ctx.options.DecompileTimeout + 5, ctx.decompiler, bytecode, inst)
+	if not ok or type(output) ~= "string" or output == "" then
+		ctx.stats.failed += 1
+		output = "-- Decompile failed: " .. tostring(output)
+		if bytecode and not ctx.options.SaveBytecode then
+			output ..= "\n-- Bytecode (base64): " .. base64(bytecode)
+		end
+		return output
+	end
+
+	output = string.gsub(output, "\0", "\\0")
+	ctx.stats.decompiled += 1
+	if bytecode then
+		ctx.scriptCache[bytecode] = output
+	end
+	return prefix .. output
+end
+
+--[[Writing]]--
+local function writeProperties(ctx, node, emit)
+	local inst = node.inst
+	local compareDefaults = ctx.options.IgnoreDefaultProperties
+	for _, prop in Api.propsOf(node.class) do
+		local name = prop.Name
+		if ctx.ignoreProps[name] or (prop.Type == "SharedString" and not ctx.sharedStrings and not (prop.Fix and not prop.Fix.last)) then
+			continue
+		end
+		if name == "Source" and node.isScript then
+			emit('<ProtectedString name="Source">' .. xmlText(node.source or "") .. "</ProtectedString>")
+			continue
+		end
+
+		local value
+		if name == "AttributesSerialize" and node.originalClass then
+			local ok, attributes = pcall(inst.GetAttributes, inst)
+			attributes = ok and attributes or {}
+			attributes.AetherClass = node.originalClass
+			value = serializeAttributes(attributes, "")
+		else
+			value = readProperty(ctx, inst, prop, node.originalClass ~= nil)
+			if value == NONE then
+				continue
+			end
+		end
+
+		if compareDefaults and name ~= "Name" then
+			local default = defaultValue(ctx, node.class, prop)
+			if default ~= NONE and (default == value or (default == NIL and value == nil)) then
+				continue
+			end
+		end
+
+		local ok, tag, text = pcall(encodeValue, ctx, prop, value)
+		if ok and tag then
+			emit("<" .. tag .. ' name="' .. name .. '">' .. text .. "</" .. tag .. ">")
+		elseif ctx.options.Debug and not ctx.warned[prop.Type] then
+			ctx.warned[prop.Type] = true
+			warn("[" .. NAME .. "] can't write value type", prop.Type, "(" .. node.class .. "." .. name .. ")", ok and "" or tag)
+		end
+	end
+end
+
+local function writeNode(ctx, node, emit)
+	tick(ctx)
+	emit('<Item class="' .. node.class .. '" referent="' .. node.ref .. '"><Properties>')
+	if node.virtual then
+		emit('<string name="Name">' .. xmlText(node.name) .. "</string>")
+		if node.extra then
+			emit(node.extra)
+		end
+	else
+		writeProperties(ctx, node, emit)
+	end
+	emit("</Properties>")
+	for _, child in node.children do
+		writeNode(ctx, child, emit)
+	end
+	emit("</Item>")
+	ctx.written += 1
+end
+
+local function fileNameFor(ctx)
+	local options = ctx.options
+	local extension = options.IsModel and ".rbxmx" or ".rbxlx"
+	local base
+	if type(options.FileName) == "string" and options.FileName ~= "" then
+		base = options.FileName
+	else
+		local placeName = tostring(game.PlaceId)
+		pcall(function()
+			placeName ..= " " .. game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name
+		end)
+		if options.IsModel then
+			local target = options.Object or options.ExtraInstances[1]
+			base = "model " .. placeName .. " " .. (target and target.Name or "")
+		else
+			base = "place " .. placeName
+		end
+	end
+	base = string.gsub(base, "[^%w%s_%-%(%)]", "")
+	base = string.gsub(string.gsub(base, "%s+", " "), "^%s*(.-)%s*$", "%1")
+	base = string.sub(base, 1, 120)
+	if base == "" then
+		base = "aether save"
+	end
+
+	local folder = options.Folder
+	if type(folder) == "string" and folder ~= "" then
+		if Env.makefolder and not (Env.isfolder and Env.isfolder(folder)) then
+			pcall(Env.makefolder, folder)
+		end
+		base = folder .. "/" .. base
+	end
+
+	local path = base .. extension
+	if options.AvoidOverwrite and Env.isfile then
+		local n = 1
+		while select(2, pcall(Env.isfile, path)) == true do
+			n += 1
+			path = base .. " (" .. n .. ")" .. extension
+		end
+	end
+	return path
+end
+
+--[[Main]]--
+local AetherSave = { Name = NAME, Version = VERSION }
+
+local function testHidden(fn)
+	if not fn then
+		return nil
+	end
+	local part = Instance.new("Part")
+	local ok, size = pcall(fn, part, "size")
+	part:Destroy()
+	if not ok or typeof(size) ~= "Vector3" or size ~= Vector3.new(4, 1, 2) then
+		return nil
+	end
+	return fn
+end
+
+local function run(options, cleanup)
+	local started = os.clock()
+	if Env.setthreadidentity then
+		pcall(Env.setthreadidentity, 8)
+	end
+
+	local status = options.ShowStatus and Status.create() or nil
+	if status then
+		table.insert(cleanup, function(ok, message)
+			Status.finish(status, ok, message)
+		end)
+	end
+	local function setStatus(text, progress)
+		Status.set(status, text, progress)
+	end
+
+	local ctx = {
+		options = options,
+		refs = {},
+		refCount = 0,
+		converted = {},
+		characters = {},
+		scripts = {},
+		defaults = {},
+		warned = {},
+		found = 0,
+		written = 0,
+		decompileIgnoring = 0,
+		lastYield = os.clock(),
+		stats = { decompiled = 0, cached = 0, failed = 0, server = 0, skipped = 0 },
+		convert = table.clone(CONVERT),
+		ignore = buildMatcher(options.IgnoreList),
+		decompileIgnore = buildMatcher(options.DecompileIgnore),
+		ignoreProps = {},
+	}
+	for _, name in options.IgnoreProperties do
+		ctx.ignoreProps[name] = true
+	end
+	if status then
+		ctx.ignore[status.gui] = true
+	end
+
+	if options.HiddenProperties then
+		ctx.hidden = testHidden(Env.gethiddenproperty)
+	end
+	ctx.noHiddenRefs = options.HiddenRefs == false
+	if options.UGCFallback then
+		pcall(function()
+			ctx.ugc = game:GetService("UGCValidationService")
+		end)
+	end
+	if options.SharedStrings == "auto" then
+		ctx.sharedStrings = ctx.hidden ~= nil and table.find({ "Wave", "Zenith", "Swift", "Potassium", "Volcano", "Velocity", "Codex", "Nihon", "Seliware" }, EXECUTOR) ~= nil
+	else
+		ctx.sharedStrings = options.SharedStrings == true
+	end
+
+	local sharedKeys, sharedList = {}, {}
+	ctx.shareString = function(value)
+		local key = sharedKeys[value]
+		if not key then
+			key = base64(string.format("aether%010d", #sharedList + 1))
+			sharedKeys[value] = key
+			table.insert(sharedList, { key, value })
+		end
+		return key
+	end
+
+	if options.Anonymous and Players.LocalPlayer then
+		local player = Players.LocalPlayer
+		local replacement = type(options.Anonymous) == "table" and options.Anonymous or {}
+		ctx.anon = {
+			id = tostring(replacement.UserId or "1"),
+			name = tostring(replacement.Name or "Player"),
+			idPattern = tostring(player.UserId),
+			namePattern = string.gsub(player.Name, "%a", function(c)
+				return "[" .. string.lower(c) .. string.upper(c) .. "]"
+			end),
+		}
+	end
+
+	setStatus("Loading API dump")
+	if not Api.load(setStatus) then
+		error("couldn't download the Roblox API dump (check HttpGet)", 0)
+	end
+
+	if options.Decompile then
+		setStatus("Loading decompiler")
+		ctx.decompiler, ctx.decompilerName, ctx.needsBytecode = resolveDecompiler(options.Decompiler or nil, options.DecompileTimeout)
+	end
+	if options.ScriptCache then
+		genv.__AetherScriptCache = genv.__AetherScriptCache or {}
+		ctx.scriptCache = genv.__AetherScriptCache
+	else
+		ctx.scriptCache = {}
+	end
+
+	if options.SafeMode then
+		pcall(RunService.Set3dRenderingEnabled, RunService, false)
+		table.insert(cleanup, function()
+			pcall(RunService.Set3dRenderingEnabled, RunService, true)
+		end)
+	end
+
+	local localPlayer = Players.LocalPlayer
+	if options.AntiIdle and localPlayer then
+		local okIdle, connection = pcall(function()
+			local VirtualUser = game:GetService("VirtualUser")
+			return localPlayer.Idled:Connect(function()
+				pcall(function()
+					VirtualUser:CaptureController()
+					VirtualUser:ClickButton2(Vector2.zero)
+				end)
+			end)
+		end)
+		if okIdle then
+			table.insert(cleanup, function()
+				connection:Disconnect()
+			end)
+		end
+	end
+
+	if options.RemovePlayerCharacters then
+		for _, player in Players:GetPlayers() do
+			if player.Character then
+				ctx.characters[player.Character] = true
+			end
+		end
+	end
+
+	if options.SkipDefaultChat then
+		pcall(function()
+			local chat = game:FindService("Chat")
+			if chat and chat.LoadDefaultChat then
+				for _, child in chat:GetChildren() do
+					ctx.ignore[child] = true
+				end
+			end
+		end)
+		pcall(function()
+			local textChat = game:FindService("TextChatService")
+			if textChat then
+				local channels = textChat:FindFirstChild("TextChannels")
+				if channels and textChat.CreateDefaultTextChannels then
+					ctx.ignore[channels] = true
+				end
+				local commands = textChat:FindFirstChild("TextChatCommands")
+				if commands and textChat.CreateDefaultCommands then
+					ctx.ignore[commands] = true
+				end
+			end
+		end)
+	end
+
+	local roots = {}
+	ctx.onYield = function()
+		setStatus("Scanning  " .. commas(ctx.found) .. " instances")
+	end
+	setStatus("Scanning")
+
+	local function addRoot(inst)
+		local node = collect(ctx, inst)
+		if node then
+			table.insert(roots, node)
+		end
+	end
+
+	if options.Object then
+		addRoot(options.Object)
+	elseif options.Mode == "full" then
+		for _, child in game:GetChildren() do
+			addRoot(child)
+		end
+	elseif options.Mode == "optimized" or type(options.Mode) == "table" then
+		for _, serviceName in (type(options.Mode) == "table" and options.Mode or OPTIMIZED_SERVICES) do
+			local ok, service = pcall(game.FindService, game, serviceName)
+			if ok and service then
+				addRoot(service)
+			end
+		end
+	end
+	for _, extra in options.ExtraInstances do
+		if typeof(extra) == "Instance" then
+			addRoot(extra)
+		end
+	end
+
+	if options.IsolateLocalPlayer and localPlayer then
+		local holder = virtualNode(ctx, "Folder", "LocalPlayer")
+		collectChildren(ctx, holder, localPlayer)
+		table.insert(roots, holder)
+	end
+
+	if options.IsolatePlayers then
+		local holder = virtualNode(ctx, "Folder", "Players")
+		ctx.convert.Player = "Folder"
+		collectChildren(ctx, holder, Players)
+		ctx.convert.Player = false
+		table.insert(roots, holder)
+	end
+
+	if options.NilInstances and Env.getnilinstances then
+		local okNil, nilInstances = pcall(Env.getnilinstances)
+		if okNil and type(nilInstances) == "table" then
+			local holder = virtualNode(ctx, "Folder", "Nil Instances")
+			local groups = {}
+			for _, inst in nilInstances do
+				if typeof(inst) ~= "Instance" or inst == game then
+					continue
+				end
+				local okParent, parent = pcall(index, inst, "Parent")
+				local class = Api.classes[inst.ClassName]
+				if not okParent or parent ~= nil or (class and class.Service) then
+					continue
+				end
+				local target = holder
+				for _, rule in NIL_HOLDERS do
+					if inst:IsA(rule[1]) then
+						target = groups[rule[1]]
+						if not target then
+							local extra = rule[2] == "Part" and '<bool name="Anchored">true</bool><float name="Transparency">1</float>' or nil
+							target = virtualNode(ctx, rule[2], "Nil " .. rule[3], extra)
+							groups[rule[1]] = target
+							table.insert(holder.children, target)
+						end
+						break
+					end
+				end
+				local node = collect(ctx, inst)
+				if node then
+					table.insert(target.children, node)
+				end
+			end
+			table.insert(roots, holder)
+		end
+	end
+
+	local total = ctx.found
+	local scripts = ctx.scripts
+	local scriptCount = #scripts
+	for i, node in scripts do
+		setStatus("Decompiling scripts  " .. commas(i) .. " / " .. commas(scriptCount), i / scriptCount)
+		ctx.onYield = nil
+		tick(ctx)
+		node.source = scriptSource(ctx, node)
+	end
+
+	if options.Info then
+		local lines = {
+			"--[[",
+			"\tSaved with " .. NAME .. " Save v" .. VERSION,
+			"\tPlace: " .. game.PlaceId .. " (version " .. game.PlaceVersion .. ")",
+			"\tExecutor: " .. EXECUTOR,
+			"\tInstances: " .. total .. ", scripts: " .. scriptCount,
+			"\tDecompiler: " .. tostring(ctx.decompilerName),
+			"\tHidden properties: " .. (ctx.hidden and "yes" or "no") .. ", shared strings: " .. (ctx.sharedStrings and "yes" or "no"),
+			"]]",
+		}
+		table.insert(roots, virtualNode(ctx, "ModuleScript", NAME .. " Info", '<ProtectedString name="Source">' .. xmlText(table.concat(lines, "\n")) .. "</ProtectedString>"))
+	end
+
+	local path = not options.Callback and fileNameFor(ctx) or nil
+	if not path and not options.Callback then
+		error("no file path", 0)
+	end
+	if not options.Callback and not Env.writefile then
+		error("this executor has no writefile; pass a Callback option instead", 0)
+	end
+
+	local stream = options.StreamWrite
+	if stream == "auto" then
+		stream = Env.appendfile ~= nil and not table.find({ "Xeno", "Zorara", "JJSploit", "Solara" }, EXECUTOR)
+	end
+	stream = stream and not options.Callback and Env.appendfile ~= nil
+
+	local SEGMENT = 2097152
+	local chunks, pieces, pieceCount, pieceBytes, totalBytes = {}, {}, 0, 0, 0
+	local function sink(text)
+		totalBytes += #text
+		if stream then
+			for i = 1, #text, SEGMENT do
+				Env.appendfile(path, string.sub(text, i, i + SEGMENT - 1))
+			end
+		else
+			table.insert(chunks, text)
+		end
+	end
+	local function flush()
+		if pieceCount == 0 then
+			return
+		end
+		local text = table.concat(pieces, "", 1, pieceCount)
+		table.clear(pieces)
+		pieceCount, pieceBytes = 0, 0
+		sink(text)
+	end
+	local function emit(text)
+		pieceCount += 1
+		pieces[pieceCount] = text
+		pieceBytes += #text
+		if pieceBytes > 1048576 then
+			flush()
+		end
+	end
+
+	if stream then
+		Env.writefile(path, "")
+	end
+
+	ctx.onYield = function()
+		setStatus("Saving instances  " .. commas(ctx.written) .. " / " .. commas(total), total > 0 and ctx.written / total or 0)
+	end
+	emit('<roblox version="4">')
+	if options.IsModel then
+		emit('<Meta name="ExplicitAutoJoints">true</Meta>')
+	end
+	for _, node in roots do
+		writeNode(ctx, node, emit)
+	end
+	if #sharedList > 0 then
+		setStatus("Writing shared strings", 1)
+		emit("<SharedStrings>")
+		for _, entry in sharedList do
+			tick(ctx)
+			emit('<SharedString md5="' .. xmlAttribute(entry[1]) .. '">' .. base64(entry[2]) .. "</SharedString>")
+		end
+		emit("</SharedStrings>")
+	end
+	emit("</roblox>")
+	flush()
+	ctx.onYield = nil
+
+	for _, entry in ctx.defaults do
+		if entry then
+			pcall(entry.inst.Destroy, entry.inst)
+		end
+	end
+
+	if not stream then
+		setStatus("Writing file  " .. formatBytes(totalBytes), 1)
+		RunService.Heartbeat:Wait()
+		local text = table.concat(chunks)
+		table.clear(chunks)
+		if options.Callback then
+			options.Callback(text, { size = totalBytes, instances = ctx.written })
+		else
+			Env.writefile(path, text)
+		end
+	end
+
+	if path and Env.isfile then
+		local okCheck, exists = pcall(Env.isfile, path)
+		if okCheck and exists == false then
+			error("the file was not created: " .. path, 0)
+		end
+	end
+
+	local elapsed = os.clock() - started
+	local result = {
+		path = path,
+		size = totalBytes,
+		time = elapsed,
+		instances = ctx.written,
+		scripts = scriptCount,
+		decompiled = ctx.stats.decompiled,
+		cached = ctx.stats.cached,
+		failed = ctx.stats.failed,
+		serverScripts = ctx.stats.server,
+		executor = EXECUTOR,
+		decompiler = ctx.decompilerName,
+		hiddenProperties = ctx.hidden ~= nil,
+		sharedStrings = ctx.sharedStrings,
+		api = Api.source,
+	}
+	local summary = string.format("%s  ·  %s  ·  %.1fs", path or "callback", formatBytes(totalBytes), elapsed)
+	print(string.format("[%s] saved %s (%s, %s instances, %d/%d scripts decompiled, %.1fs)", NAME, path or "to callback", formatBytes(totalBytes), commas(ctx.written), ctx.stats.decompiled + ctx.stats.cached, scriptCount, elapsed))
+	return result, summary
+end
+
+function AetherSave.save(a, b)
+	if genv.__AetherSaving then
+		warn("[" .. NAME .. "] a save is already running")
+		return nil
+	end
+	genv.__AetherSaving = true
+	local options = readOptions(a, b)
+	local cleanup = {}
+	local ok, result, summary = xpcall(run, debug.traceback, options, cleanup)
+	genv.__AetherSaving = nil
+	for i = #cleanup, 1, -1 do
+		pcall(cleanup[i], ok, ok and summary or "Check the console (F9)")
+	end
+	if not ok then
+		warn("[" .. NAME .. "] save failed:\n" .. tostring(result))
+		return nil, result
 	end
 	return result
 end
 
-local function __COUNT_BITS(...) -- * Credits to Friend (you know yourself)
-	local Value = 0
+genv.__AetherSaving = nil
 
-	for i, bit in { ... } do
-		if bit then
-			Value += 2 ^ (i - 1)
-		end
-	end
-
-	return Value
-end
-
-local Binary_Descriptors
-Binary_Descriptors = {
-	__PACK_MULTIPLE = function(descriptor, value1, value2, value3)
-		local buf1, size1 = descriptor(value1)
-		local buf2, size2 = descriptor(value2)
-
-		local len = size1 + size2
-		local buf3, size3
-
-		if value3 ~= nil then
-			buf3, size3 = descriptor(value3)
-			len += size3
-		end
-
-		local b = buffer.create(len)
-
-		buffer.copy(b, 0, buf1)
-		buffer.copy(b, size1, buf2)
-
-		if value3 ~= nil then
-			buffer.copy(b, size1 + size2, buf3)
-		end
-
-		return b, len
-	end,
-	__construct_Sequence = function(keypoint_handler, keypointSize)
-		return function(raw)
-			local Keypoints = raw.Keypoints
-			local Keypoints_n = #Keypoints
-
-			local len = 4 + keypointSize * Keypoints_n
-			local b = buffer.create(len)
-
-			buffer.writeu32(b, 0, Keypoints_n)
-
-			local offset = 4
-			for _, keypoint in Keypoints do
-				keypoint_handler(keypoint, b, offset)
-				offset += keypointSize
-			end
-
-			return b, len
-		end
-	end,
-	__writei64 = function(b, offset, raw)
-		local low = bit32.band(raw, 0xFFFFFFFF)
-		local high = (raw - low) / 0x100000000
-
-		buffer.writei32(b, offset, low)
-		buffer.writei32(b, offset + 4, high)
-	end,
-	__PACK_F32 = nil,
-	__PACK_I16 = nil,
-	__construct__PACKER = function(float)
-		local writeFunc = float and buffer.writef32 or buffer.writei16
-		local elementSize = float and 4 or 2
-
-		-- local zbuf, nozbuf = buffer.create(elementSize * 3), buffer.create(elementSize * 2)
-
-		return function(X, Y, Z)
-			local len = Z and (elementSize * 3) or (elementSize * 2)
-			local b = buffer.create(len)
-
-			writeFunc(b, 0, X)
-			writeFunc(b, elementSize, Y)
-			if Z then
-				writeFunc(b, elementSize * 2, Z)
-			end
-
-			return b, len
-		end
-	end,
-	--------------------------------------------------------------
-	--------------------------------------------------------------
-	--------------------------------------------------------------
-	["string"] = function(raw)
-		local raw_len = #raw
-		local len = 4 + raw_len
-
-		local b = buffer.create(len)
-
-		buffer.writeu32(b, 0, raw_len)
-		buffer.writestring(b, 4, raw)
-
-		return b, len
-	end,
-	["boolean"] = function(raw)
-		local b = buffer.create(1)
-
-		buffer.writeu8(b, 0, raw and 1 or 0)
-
-		return b, 1
-	end,
-	["number"] = function(raw) -- double
-		local b = buffer.create(8)
-
-		buffer.writef64(b, 0, raw)
-
-		return b, 8
-	end,
-	["UDim"] = function(raw)
-		local b = buffer.create(8)
-
-		buffer.writef32(b, 0, raw.Scale)
-		buffer.writei32(b, 4, raw.Offset)
-
-		return b, 8
-	end,
-	["UDim2"] = function(raw)
-		return Binary_Descriptors.__PACK_MULTIPLE(Binary_Descriptors["UDim"], raw.X, raw.Y)
-	end,
-	["Ray"] = function(raw)
-		return Binary_Descriptors.__PACK_MULTIPLE(Binary_Descriptors["Vector3"], raw.Origin, raw.Direction)
-	end,
-	["Faces"] = function(raw)
-		local b = buffer.create(4)
-
-		buffer.writeu32(b, 0, __COUNT_BITS(raw.Right, raw.Top, raw.Back, raw.Left, raw.Bottom, raw.Front))
-
-		return b, 4
-	end,
-	["Axes"] = function(raw)
-		local b = buffer.create(4)
-
-		buffer.writeu32(b, 0, __COUNT_BITS(raw.X, raw.Y, raw.Z))
-
-		return b, 4
-	end,
-	["BrickColor"] = function(raw)
-		local b = buffer.create(4)
-
-		buffer.writeu32(b, 0, raw.Number)
-
-		return b, 4
-	end,
-	["Color3"] = function(raw)
-		return Binary_Descriptors.__PACK_F32(raw.R, raw.G, raw.B)
-	end,
-	["Vector2"] = function(raw)
-		return Binary_Descriptors.__PACK_F32(raw.X, raw.Y)
-	end,
-	["Vector3"] = function(raw)
-		return Binary_Descriptors.__PACK_F32(raw.X, raw.Y, raw.Z)
-	end,
-	["Vector2int16"] = function(raw)
-		return Binary_Descriptors.__PACK_I16(raw.X, raw.Y)
-	end,
-	["Vector3int16"] = function(raw)
-		return Binary_Descriptors.__PACK_I16(raw.X, raw.Y, raw.Z)
-	end,
-	["CFrame"] = function(raw)
-		local X, Y, Z, R00, R01, R02, R10, R11, R12, R20, R21, R22 = raw:GetComponents()
-		local rotation_ID
-		do
-			local b = buffer.create(36)
-
-			buffer.writef32(b, 0, R00)
-			buffer.writef32(b, 4, R01)
-			buffer.writef32(b, 8, R02)
-			buffer.writef32(b, 12, R10)
-			buffer.writef32(b, 16, R11)
-			buffer.writef32(b, 20, R12)
-			buffer.writef32(b, 24, R20)
-			buffer.writef32(b, 28, R21)
-			buffer.writef32(b, 32, R22)
-
-			rotation_ID = CFrame_Rotation_IDs[buffer.tostring(b)]
-		end
-
-		local len = rotation_ID and 13 or 49
-		local b = buffer.create(len)
-
-		local __PACK_F32 = Binary_Descriptors.__PACK_F32
-		local position = __PACK_F32(X, Y, Z)
-		buffer.copy(b, 0, position)
-		-- buffer.writef32(b, 0, X)
-		-- buffer.writef32(b, 4, Y)
-		-- buffer.writef32(b, 8, Z)
-
-		if rotation_ID then
-			buffer.writeu8(b, 12, rotation_ID)
-		else
-			buffer.writeu8(b, 12, 0x0)
-
-			local xBasis = __PACK_F32(R00, R01, R02)
-			buffer.copy(b, 13, xBasis)
-			local yBasis = __PACK_F32(R10, R11, R12)
-			buffer.copy(b, 13 + 12, yBasis)
-			local zBasis = __PACK_F32(R20, R21, R22)
-			buffer.copy(b, 13 + 24, zBasis)
-
-			-- buffer.writef32(b, 13, R00)
-			-- buffer.writef32(b, 17, R01)
-			-- buffer.writef32(b, 21, R02)
-
-			-- buffer.writef32(b, 25, R10)
-			-- buffer.writef32(b, 29, R11)
-			-- buffer.writef32(b, 33, R12)
-
-			-- buffer.writef32(b, 37, R20)
-			-- buffer.writef32(b, 41, R21)
-			-- buffer.writef32(b, 45, R22)
-		end
-
-		return b, len
-	end,
-	["EnumItem"] = function(raw)
-		local b_Name, Name_size = Binary_Descriptors["string"](tostring(raw.EnumType))
-
-		local len = Name_size + 4
-		local b = buffer.create(len)
-
-		buffer.copy(b, 0, b_Name)
-		buffer.writeu32(b, Name_size, raw.Value)
-
-		return b, len
-	end,
-	["NumberSequence"] = nil,
-	["NumberSequenceKeypoint"] = function(keypoint, b, offset)
-		if not b then
-			return Binary_Descriptors.__PACK_F32(keypoint.Envelope, keypoint.Time, keypoint.Value)
-		end
-
-		buffer.writef32(b, offset, keypoint.Envelope)
-		offset += 4
-		buffer.writef32(b, offset, keypoint.Time)
-		offset += 4
-		buffer.writef32(b, offset, keypoint.Value)
-	end,
-	["ColorSequence"] = nil,
-	["ColorSequenceKeypoint"] = function(keypoint, b, offset)
-		local Value = Binary_Descriptors["Color3"](keypoint.Value)
-
-		if not b then
-			b = buffer.create(20)
-			offset = 0
-		end
-
-		buffer.writef32(b, offset, 0)
-		offset += 4
-		buffer.writef32(b, offset, keypoint.Time)
-		offset += 4
-		buffer.copy(b, offset, Value)
-
-		return b, 20
-	end,
-	["NumberRange"] = function(raw)
-		return Binary_Descriptors.__PACK_F32(raw.Min, raw.Max)
-	end,
-	["Rect"] = function(raw)
-		return Binary_Descriptors.__PACK_MULTIPLE(Binary_Descriptors["Vector2"], raw.Min, raw.Max)
-	end,
-	["PhysicalProperties"] = function(raw) -- ? Not sure yet (https://github.com/RobloxAPI/spec/blob/master/properties/drafts/AttributesSerializeFull.md#physicalproperties)
-		local len = 1
-		if raw then
-			len += 24
-		end
-		local b = buffer.create(len)
-
-		buffer.writeu8(b, 0, raw and 3 or 0) -- 3 means it has set CustomPhysicalProperties & has set AcousticAbsorption
-
-		if raw then
-			buffer.writef32(b, 1, raw.Density)
-			buffer.writef32(b, 5, raw.Friction)
-			buffer.writef32(b, 9, raw.Elasticity)
-			buffer.writef32(b, 13, raw.FrictionWeight)
-			buffer.writef32(b, 17, raw.ElasticityWeight)
-			buffer.writef32(b, 21, raw.AcousticAbsorption)
-		end
-
-		return b, len
-	end,
-	["Region3"] = function(raw)
-		local Translation = raw.CFrame.Position
-		local HalfSize = raw.Size * 0.5
-
-		return Binary_Descriptors.__PACK_MULTIPLE(
-			Binary_Descriptors["Vector3"],
-			Translation - HalfSize, -- /App/util/Region3.cpp#L38
-			Translation + HalfSize -- /App/util/Region3.cpp#L42
-		)
-	end,
-	["Region3int16"] = function(raw)
-		return Binary_Descriptors.__PACK_MULTIPLE(Binary_Descriptors["Vector3int16"], raw.Min, raw.Max)
-	end,
-	["Font"] = 636 < CLIENT_VERSION and function(raw)
-		local string__descriptor = Binary_Descriptors["string"]
-
-		local b_Family, Family_size = string__descriptor(raw.Family)
-		local b_CachedFaceId, CachedFaceId_size = string__descriptor("")
-
-		local len = 3 + Family_size + CachedFaceId_size
-		local b = buffer.create(len)
-
-		local ok_w, weight = pcall(index, raw, "Weight")
-		local ok_s, style = pcall(index, raw, "Style")
-
-		buffer.writeu16(b, 0, ok_w and weight.Value or 0)
-		buffer.writeu8(b, 2, ok_s and style.Value or 0)
-
-		buffer.copy(b, 3, b_Family)
-		buffer.copy(b, 3 + Family_size, b_CachedFaceId)
-
-		return b, len
-	end or function(raw)
-		local string__descriptor = Binary_Descriptors["string"]
-
-		local b_Family, Family_size = string__descriptor(raw.Family)
-		local b_CachedFaceId, CachedFaceId_size = string__descriptor("")
-
-		local len = 3 + Family_size + CachedFaceId_size
-		local b = buffer.create(len)
-
-		local FontString = tostring(raw)
-
-		local EmptyWeight = string_find(FontString, "Weight = ,")
-		local EmptyStyle = string_find(FontString, "Style =  }")
-
-		buffer.writeu16(b, 0, EmptyWeight and 0 or raw.Weight.Value)
-		buffer.writeu8(b, 2, EmptyStyle and 0 or raw.Style.Value)
-
-		buffer.copy(b, 3, b_Family)
-		buffer.copy(b, 3 + Family_size, b_CachedFaceId)
-
-		return b, len
-	end,
-	["SecurityCapabilities"] = function(raw)
-		local b = buffer.create(8)
-
-		if raw == BASE_CAPABILITIES then
-			return b, 8
-		end
-
-		Binary_Descriptors.__writei64(b, 0, __COUNT_CAPABILITY_BITS(raw))
-
-		return b, 8
-	end,
-	["Path2DControlPoint"] = function(raw)
-		return Binary_Descriptors.__PACK_MULTIPLE(
-			Binary_Descriptors["UDim2"],
-			raw.Position,
-			raw.LeftTangent,
-			raw.RightTangent
-		)
-	end,
-}
-
-do -- Sequences
-	Binary_Descriptors["NumberSequence"] =
-		Binary_Descriptors.__construct_Sequence(Binary_Descriptors["NumberSequenceKeypoint"], 12)
-
-	Binary_Descriptors["ColorSequence"] =
-		Binary_Descriptors.__construct_Sequence(Binary_Descriptors["ColorSequenceKeypoint"], 20)
-end
-
-do -- Vectors
-	Binary_Descriptors.__PACK_F32 = Binary_Descriptors.__construct__PACKER(true)
-
-	Binary_Descriptors.__PACK_I16 = Binary_Descriptors.__construct__PACKER()
-end
-
-local ESCAPES_PATTERN = "[&<>\"'\0\1-\9\11-\12\14-\31\127-\255]" -- * The safe way is to escape all five characters in text. However, the three characters " ' and > needn't be escaped in text
--- %z (\0 aka NULL) might not be needed as Roblox automatically converts it to space everywhere it seems like
--- Characters from: https://create.roblox.com/docs/en-us/ui/rich-text#escape-forms
--- * EscapesPattern should be ordered from most common to least common characters for sake of speed
--- * Might wanna use their numerical codes instead of named codes for reduced file size (Could be an Option)
--- TODO Maybe we should invert the pattern to only allow certain characters (future-proof)
-local ESCAPES = {
-	["&"] = "&amp;", -- 38
-	["<"] = "&lt;", -- 60
-	[">"] = "&gt;", -- 62
-	['"'] = "&#34;", --  quot
-	["'"] = "&#39;", -- apos
-	["\0"] = "",
-}
-
-for rangeStart, rangeEnd in string.gmatch(ESCAPES_PATTERN, "(.)%-(.)") do
-	for charCode = string.byte(rangeStart), string.byte(rangeEnd) do
-		ESCAPES[string.char(charCode)] = "&#" .. charCode .. ";"
-	end
-end
-
-local CONTROL_PATTERN = "[\1-\8\11\12\14-\31]"
-local TEXT_ESCAPES_PATTERN = "[&<>\0-\8\11\12\14-\31]"
-
-local XML_Descriptors
-XML_Descriptors = {
-	__CDATA = function(raw) -- ? Normally Roblox doesn't use CDATA unless the string has newline characters (\n); We rather CDATA everything for sake of speed
-		-- "]]>" can't appear inside CDATA: split it across two sections so any text (any length, any UTF-8) survives
-		if string_find(raw, "]]>") then
-			raw = (string.gsub(raw, "%]%]>", "]]]]><![CDATA[>"))
-		end
-		return "<![CDATA[" .. raw .. "]]>"
-	end,
-	__TEXT = function(raw)
-		-- control characters can't live in CDATA; escape them (and the XML specials) but leave UTF-8 bytes alone
-		if string.find(raw, CONTROL_PATTERN) then
-			return (string.gsub(raw, TEXT_ESCAPES_PATTERN, ESCAPES))
-		end
-		return XML_Descriptors.__CDATA(raw)
-	end,
-	__NORMALIZE_NUMBER = function(raw)
-		if raw ~= raw then
-			return "NAN"
-		elseif raw == math.huge then
-			return "INF"
-		elseif raw == -math.huge then
-			return "-INF"
-		end
-
-		return raw
-	end,
-	__NORMALIZE_RANGE = function(raw)
-		return raw ~= raw and "0" or raw -- Normally we should return "-nan(ind)" instead of "0" but this adds more compatibility
-	end,
-	__MINMAX = function(min, max, descriptor)
-		return "<min>" .. descriptor(min) .. "</min><max>" .. descriptor(max) .. "</max>"
-	end,
-	__PROTECTEDSTRING = function(raw) -- ? its purpose is to "protect" data from being treated as ordinary character data during processing;
-		return XML_Descriptors.__TEXT(raw)
-	end,
-	__construct_Sequence = function(keypoint_handler)
-		-- The value is the text content, formatted as a space-separated list of floating point numbers.
-		-- tostring(raw) also works (but way slower rn)
-		-- ? Trailing whitespace after Envelope is needed for lune compatibility
-		return function(raw)
-			local sequence = ""
-
-			for _, keypoint in raw.Keypoints do
-				sequence ..= keypoint_handler(keypoint)
-			end
-
-			return sequence
-		end
-	end,
-	__VECTOR = function(X, Y, Z) -- Each element is a <float>
-		local Value = "<X>" .. X .. "</X><Y>" .. Y .. "</Y>" -- There is no Vector without at least two Coordinates.. (Vector1, at least on Roblox)
-
-		if Z then
-			Value ..= "<Z>" .. Z .. "</Z>"
-		end
-
-		return Value
-	end,
-	--------------------------------------------------------------
-	--------------------------------------------------------------
-	--------------------------------------------------------------
-	Axes = function(raw)
-		-- The text of this element is formatted as an integer between 0 and 7
-
-		return "<axes>" .. __COUNT_BITS(raw.X, raw.Y, raw.Z) .. "</axes>"
-	end,
-
-	-- ! Assuming all base64 encoded strings won't have newlines
-
-	BinaryString = function(raw)
-		return raw == "" and "" or base64encode(raw)
-	end,
-
-	BrickColor = function(raw)
-		return raw.Number -- * Roblox encodes the tags as "int", but this is not required for Roblox to properly decode the type. For better compatibility, it is preferred that third-party implementations encode and decode "BrickColor" tags instead. Could also use "int" or "Color3uint8"
-	end,
-	CFrame = function(raw)
-		local X, Y, Z, R00, R01, R02, R10, R11, R12, R20, R21, R22 = raw:GetComponents()
-		return XML_Descriptors.__VECTOR(X, Y, Z)
-			.. "<R00>"
-			.. R00
-			.. "</R00><R01>"
-			.. R01
-			.. "</R01><R02>"
-			.. R02
-			.. "</R02><R10>"
-			.. R10
-			.. "</R10><R11>"
-			.. R11
-			.. "</R11><R12>"
-			.. R12
-			.. "</R12><R20>"
-			.. R20
-			.. "</R20><R21>"
-			.. R21
-			.. "</R21><R22>"
-			.. R22
-			.. "</R22>",
-			"CoordinateFrame"
-	end,
-	-- CFrameQuat = function(raw) -- ? This will probably never release as it's not even used anywhere naturally, but there are hints it does exist as a DataType
-	-- 	local X, Y, Z, R00, R01, R02, R10, R11, R12, R20, R21, R22 = raw:GetComponents()
-	-- 	local trace = R00 + R11 + R22
-	-- 	local S, QW, QX, QY, QZ
-
-	-- 	if trace > 0 then
-	-- 		S = math.sqrt(1 + trace) * 2
-	-- 		QW = 0.25 * S
-	-- 		QX = (R21 - R12) / S
-	-- 		QY = (R02 - R20) / S
-	-- 		QZ = (R10 - R01) / S
-	-- 	elseif (R00 > R11) and (R00 > R22) then
-	-- 		S = math.sqrt(1 + R00 - R11 - R22) * 2
-	-- 		QW = (R21 - R12) / S
-	-- 		QX = 0.25 * S
-	-- 		QY = (R01 + R10) / S
-	-- 		QZ = (R02 + R20) / S
-	-- 	elseif R11 > R22 then
-	-- 		S = math.sqrt(1 + R11 - R00 - R22) * 2
-	-- 		QW = (R02 - R20) / S
-	-- 		QX = (R01 + R10) / S
-	-- 		QY = 0.25 * S
-	-- 		QZ = (R12 + R21) / S
-	-- 	else
-	-- 		S = math.sqrt(1 + R22 - R00 - R11) * 2
-	-- 		QW = (R10 - R01) / S
-	-- 		QX = (R02 + R20) / S
-	-- 		QY = (R12 + R21) / S
-	-- 		QZ = 0.25 * S
-	-- 	end
-
-	-- 	return XML_Descriptors.__VECTOR(X, Y, Z)
-	-- 		.. "<QX>"
-	-- 		.. QX
-	-- 		.. "</QX><QY>"
-	-- 		.. QY
-	-- 		.. "</QY><QZ>"
-	-- 		.. QZ
-	-- 		.. "</QZ><QW>"
-	-- 		.. QW
-	-- 		.. "</QW>"
-	-- end,
-	Color3 = function(raw) -- Each element is a <float>
-		return "<R>" .. raw.R .. "</R><G>" .. raw.G .. "</G><B>" .. raw.B .. "</B>" -- ? It is recommended that Color3 is encoded with elements instead of text.
-	end,
-	Color3uint8 = function(raw)
-		-- https://github.com/rojo-rbx/rbx-dom/blob/master/docs/xml.md#color3uint8
-		-- ? It is recommended that Color3uint8 is encoded with text instead of elements.
-
-		return 0xFF000000
-			+ (math.floor(raw.R * 255) * 0x10000)
-			+ (math.floor(raw.G * 255) * 0x100)
-			+ math.floor(raw.B * 255)
-		-- return bit32.bor(
-		-- 	bit32.bor(bit32.bor(bit32.lshift(0xFF, 24), bit32.lshift(0xFF * raw.R, 16)), bit32.lshift(0xFF * raw.G, 8)),
-		-- 	0xFF * raw.B
-		-- )
-
-		-- return tonumber(string.format("0xFF%02X%02X%02X",raw.R*255,raw.G*255,raw.B*255))
-	end,
-	ColorSequence = nil,
-	ColorSequenceKeypoint = function(keypoint)
-		local __NORMALIZE_RANGE = XML_Descriptors.__NORMALIZE_RANGE
-
-		local color3 = keypoint.Value
-
-		return __NORMALIZE_RANGE(keypoint.Time)
-			.. " "
-			.. __NORMALIZE_RANGE(color3.R)
-			.. " "
-			.. __NORMALIZE_RANGE(color3.G)
-			.. " "
-			.. __NORMALIZE_RANGE(color3.B)
-			.. " 0 "
-	end,
-	Content = function(raw) -- TODO Not sure about Object & Opaque, run tests when possible
-		local SourceType = raw.SourceType
-		return SourceType == Enum.ContentSourceType.None and "<null></null>"
-			or SourceType == Enum.ContentSourceType.Uri and "<uri>" .. XML_Descriptors.string(raw.Uri) .. "</uri>"
-			or SourceType == Enum.ContentSourceType.Object and "<Ref>" .. GetRef(raw.Object) .. "</Ref>"
-			or SourceType == Enum.ContentSourceType.Opaque and "<Ref>" .. GetRef(raw.Opaque) .. "</Ref>"
-	end,
-	ContentId = function(raw)
-		return raw == "" and "<null></null>" or "<url>" .. XML_Descriptors.string(raw) .. "</url>", "Content" -- TODO Remove "Content" str once Roblox fully releases Content DataType
-	end,
-	CoordinateFrame = function(raw)
-		return "<CFrame>" .. XML_Descriptors.CFrame(raw) .. "</CFrame>"
-	end,
-	-- DateTime = function(raw) return raw.UnixTimestampMillis end, -- ? Not sure
-	EnumItem = function(raw)
-		return raw.Value, "token"
-	end,
-	Faces = function(raw)
-		-- The text of this element is formatted as an integer between 0 and 63
-		return "<faces>" .. __COUNT_BITS(raw.Right, raw.Top, raw.Back, raw.Left, raw.Bottom, raw.Front) .. "</faces>"
-	end,
-	Font = 636 < CLIENT_VERSION
-			and function(raw)
-				-- TODO (OPTIONAL ELEMENT): Figure out how to determine (ContentId) <CachedFaceId><url>rbxasset://fonts/GothamSSm-Medium.otf</url></CachedFaceId>
-				--[[
-		? game:GetService("TextService"):GetFontMemoryData()
-		? rbxasset://fonts/families/{Enum.Font.BuilderSans.Name}.json
-		]]
-
-				local ok_w, weight = pcall(index, raw, "Weight")
-				local ok_s, style = pcall(index, raw, "Style")
-
-				return "<Family>"
-					.. XML_Descriptors.ContentId(raw.Family)
-					.. "</Family><Weight>"
-					.. (ok_w and XML_Descriptors.EnumItem(weight) or "")
-					.. "</Weight><Style>"
-					.. (ok_s and style.Name or "") -- Weird but this field accepts .Name of enum instead..
-					.. "</Style>"
-			end
-		or function(raw)
-			local FontString = tostring(raw) -- TODO: Temporary fix
-
-			local EmptyWeight = string_find(FontString, "Weight = ,")
-			local EmptyStyle = string_find(FontString, "Style =  }")
-
-			return "<Family>"
-				.. XML_Descriptors.ContentId(raw.Family)
-				.. "</Family><Weight>"
-				.. (EmptyWeight and "" or XML_Descriptors.EnumItem(raw.Weight))
-				.. "</Weight><Style>"
-				.. (EmptyStyle and "" or raw.Style.Name) -- Weird but this field accepts .Name of enum instead..
-				.. "</Style>"
-		end,
-	NetAssetRef = nil,
-	NumberRange = function(raw) -- tostring(raw) also works
-		-- The value is the text content, formatted as a space-separated list of floating point numbers.
-		local __NORMALIZE_RANGE = XML_Descriptors.__NORMALIZE_RANGE
-
-		return __NORMALIZE_RANGE(raw.Min) .. " " .. __NORMALIZE_RANGE(raw.Max) --[[.. " "]] -- ! This might be required for compatibility; __NORMALIZE_RANGE is not needed here but it fixes the issue where "nan 10" value would reset to "0 0"
-	end,
-	NumberSequence = nil,
-	NumberSequenceKeypoint = function(keypoint)
-		local __NORMALIZE_RANGE = XML_Descriptors.__NORMALIZE_RANGE
-
-		return __NORMALIZE_RANGE(keypoint.Time)
-			.. " "
-			.. __NORMALIZE_RANGE(keypoint.Value)
-			.. " "
-			.. __NORMALIZE_RANGE(keypoint.Envelope)
-			.. " "
-	end,
-	-- Path2DControlPoint = function(raw)  -- ? Not sure
-	-- 	local udim2 = XML_Descriptors.UDim2
-	-- 	return "<Position>"
-	-- 		.. udim2(raw.Position)
-	-- 		.. "</Position>"
-	-- 		.. "<LeftTangent>"
-	-- 		.. udim2(raw.LeftTangent)
-	-- 		.. "</LeftTangent>"
-	-- 		.. "<RightTangent>"
-	-- 		.. udim2(raw.RightTangent)
-	-- 		.. "</RightTangent>"
-	-- end,
-
-	PhysicalProperties = function(raw)
-		--[[
-			Contains at least one CustomPhysics element, which is interpreted according to the bool type. If this value is true, then the tag also contains an element for each component of the PhysicalProperties:
-
-			Density
-			Friction
-			Elasticity
-			FrictionWeight
-			ElasticityWeight
-			AcousticAbsorption
-
-			The value of each component is represented by the text content formatted as a 32-bit floating point number (see float)
-		]]
-
-		local CustomPhysics = "<CustomPhysics>" .. XML_Descriptors.bool(raw and true or false) .. "</CustomPhysics>"
-
-		return raw
-				and CustomPhysics .. "<Density>" .. raw.Density .. "</Density><Friction>" .. raw.Friction .. "</Friction><Elasticity>" .. raw.Elasticity .. "</Elasticity><FrictionWeight>" .. raw.FrictionWeight .. "</FrictionWeight><ElasticityWeight>" .. raw.ElasticityWeight .. "</ElasticityWeight><AcousticAbsorption>" .. raw.AcousticAbsorption .. "</AcousticAbsorption>"
-			or CustomPhysics
-	end,
-	-- ProtectedString = function(raw) return tostring(raw), "ProtectedString" end,
-	Ray = function(raw)
-		local vector3 = XML_Descriptors.Vector3
-
-		return "<origin>" .. vector3(raw.Origin) .. "</origin><direction>" .. vector3(raw.Direction) .. "</direction>"
-	end,
-	Rect = function(raw)
-		return XML_Descriptors.__MINMAX(raw.Min, raw.Max, XML_Descriptors.Vector2), "Rect2D"
-	end,
-	Region3 = function(raw) -- ? Not sure about xml format yet, the math is correct though (/Network/Replicator.cpp#L1306)
-		local Translation = raw.CFrame.Position
-		local HalfSize = raw.Size * 0.5
-
-		return XML_Descriptors.__MINMAX(
-			Translation - HalfSize, -- /App/util/Region3.cpp#L38
-			Translation + HalfSize, -- /App/util/Region3.cpp#L42
-			XML_Descriptors.Vector3
-		)
+setmetatable(AetherSave, {
+	__call = function(_, a, b)
+		return AetherSave.save(a, b)
 	end,
-	Region3int16 = function(raw) -- ? Not sure yet (/App/v8tree/EnumProperty.cpp#L346)
-		return XML_Descriptors.__MINMAX(raw.Min, raw.Max, XML_Descriptors.Vector3int16)
-	end,
-	SharedString = function(raw)
-		raw = raw == "" and "" or base64encode(raw)
-
-		local Identifier = SharedString_identifiers[raw]
-
-		if SharedStrings[Identifier] == nil then
-			SharedStrings[Identifier] = raw
-		end
-
-		return Identifier
-	end,
-	SecurityCapabilities = function(raw)
-		if raw == BASE_CAPABILITIES then
-			return 0
-		end
-
-		return __COUNT_CAPABILITY_BITS(raw)
-	end,
-	-- SystemAddress = function(raw) return raw end, -- PeerId? systemAddress as a string in the format "IP|Port", "|" being portDelineator, should not be '.', ':', '%', '-', '/', a number, or a-f  -- ? Not sure
-	-- TweenInfo = function(raw) -- ? Not sure
-	-- 	local __NORMALIZE_NUMBER = XML_Descriptors.__NORMALIZE_NUMBER
-	-- 	local EnumItem = XML_Descriptors.EnumItem
-
-	-- 	return "<Time>"
-	-- 		.. __NORMALIZE_NUMBER(raw.Time)
-	-- 		.. "</Time><DelayTime>"
-	-- 		.. __NORMALIZE_NUMBER(raw.DelayTime)
-	-- 		.. "</DelayTime><RepeatCount>"
-	-- 		.. __NORMALIZE_NUMBER(raw.RepeatCount)
-	-- 		.. "</RepeatCount><Reverses>"
-	-- 		.. XML_Descriptors.bool(raw.Reverses)
-	-- 		.. "</Reverses><EasingDirection>"
-	-- 		.. enum(raw.EasingDirection)
-	-- 		.. "</EasingDirection><EasingStyle>"
-	-- 		.. enum(raw.EasingStyle)
-	-- 		.. "</EasingStyle>"
-	-- end,
-	UDim = function(raw)
-		--[[
-			S: Represents the Scale component. Interpreted as a <float>.
-			O: Represents the Offset component. Interpreted as an <int>.
-		]]
-
-		return "<S>" .. raw.Scale .. "</S><O>" .. raw.Offset .. "</O>"
-	end,
-	UDim2 = function(raw)
-		--[[
-			XS: Represents the X.Scale component. Interpreted as a <float>.
-			XO: Represents the X.Offset component. Interpreted as an <int>.
-			YS: Represents the Y.Scale component. Interpreted as a <float>.
-			YO: Represents the Y.Offset component. Interpreted as an <int>.
-		]]
-
-		local X, Y = raw.X, raw.Y
-
-		return "<XS>"
-			.. X.Scale
-			.. "</XS><XO>"
-			.. X.Offset
-			.. "</XO><YS>"
-			.. Y.Scale
-			.. "</YS><YO>"
-			.. Y.Offset
-			.. "</YO>"
-	end,
-
-	-- UniqueId = function(raw) -- ? Not sure  -- ? No idea if this even needs a Descriptor
-	--
-	-- 	--[[
-	--		Currently useless as in live games all UniqueIds are "00000000-0000-0000-0000-000000000000"
-	--		If a UniqueId is just zeros or is longer/shorter than 32 characters, a new UniqueId will be generated. (if the uniqueids are the same in other cases, Roblox Studio will crash)
-	--
-	-- 		UniqueId properties don't have a use right now outside of packages, which SSI doesn't
-	-- 		account for anyway. They generate diff noise, so we shouldn't serialize
-	-- 		them until we have to.
-	-- 	]]
-	-- 	-- https://github.com/MaximumADHD/Roblox-Client-Tracker/blob/master/LuaPackages/Packages/_Index/ApolloClient/ApolloClient/utilities/common/makeUniqueId.lua#L68
-	-- 	return string.gsub(raw, "-", "")
-	-- end,
-
-	Vector2 = function(raw)
-		--[[
-			X: Represents the X component. Interpreted as a <float>.
-			Y: Represents the Y component. Interpreted as a <float>.
-		]]
-		return XML_Descriptors.__VECTOR(raw.X, raw.Y)
-	end,
-	Vector2int16 = nil,
-	-- Vector2int16 = Descriptors.Vector2, -- except as <int>
-	Vector3 = function(raw)
-		--[[
-			X: Represents the X component. Interpreted as a <float>.
-			Y: Represents the Y component. Interpreted as a <float>.
-			Z: Represents the Z component. Interpreted as a <float>.
-		]]
-		return XML_Descriptors.__VECTOR(raw.X, raw.Y, raw.Z)
-	end,
-	Vector3int16 = nil,
-	-- Vector3int16 = Descriptors.Vector3, -- except as <int>\
-	bool = function(raw)
-		return raw and "true" or "false"
-	end,
-	double = nil, -- Float64
-	float = nil, -- Float32
-	int = nil, -- Int32
-	int64 = nil, -- Int64 (long)
-	string = function(raw)
-		return (raw == nil or raw == "") and "" or XML_Descriptors.__TEXT((string.gsub(raw, "\0", "")))
-	end,
-
-	--------------------------------------------------------------
-	-----------%localappdata%/Roblox/GlobalSettings_13.xml--------
-	-----------------------settings().Studio----------------------
-	--------------------------------------------------------------
-	-- QDir = function(raw) -- ? Not sure
-	-- 	return raw
-	-- end,
-	-- QFont = function(raw) -- ? Not sure
-	-- 	return raw
-	-- end,
-}
-
-do -- Sequences
-	XML_Descriptors.NumberSequence = XML_Descriptors.__construct_Sequence(XML_Descriptors.NumberSequenceKeypoint)
-
-	XML_Descriptors.ColorSequence = XML_Descriptors.__construct_Sequence(XML_Descriptors.ColorSequenceKeypoint)
-end
-
-for descriptorName, redirectName in
-	{
-		NetAssetRef = "SharedString",
-		Vector2int16 = "Vector2",
-		Vector3int16 = "Vector3",
-		double = "__NORMALIZE_NUMBER",
-		float = "__NORMALIZE_NUMBER",
-		int = "__NORMALIZE_NUMBER",
-		int64 = "__NORMALIZE_NUMBER",
-	}
-do
-	XML_Descriptors[descriptorName] = XML_Descriptors[redirectName]
-end
-
-if CLIENT_VERSION < math.huge then -- math.huge because unknown yet
-	-- ! For sake of compatibility with older clients, Roblox currently does this too but it WILL probably change in the future so keep track of that. ONCE ROBLOX MOVES AWAY FROM THIS, MAKE SURE TO KEEP SUPPORT FOR VERY OLD CLIENTS; 645 <= CLIENT Ver < ??? (ver when roblox moves away), THIS IS COMPLICATED SO PROBABLY NO SUPPORT, JUST USE OLDER VER OF USSI; NEWEST CLIENTS
-	XML_Descriptors.Content = XML_Descriptors.ContentId
-end
-
-local ClassList
-
-do
-	local ClassPropertyExceptions = {
-		Whitelist = { TriangleMeshPart = ArrayToDict({ "CollisionFidelity" }) },
-		Blacklist = {
-			LuaSourceContainer = ArrayToDict({ "ScriptGuid" }),
-			Instance = ArrayToDict({ "UniqueId", "HistoryId" }),
-		},
-	}
-
-	local function AttributesSerialize(attrs)
-		-- * There are certain restrictions for names of attributes
-		-- https://create.roblox.com/docs/reference/engine/classes/Instance#SetAttribute
-		-- But it seems like even if those are present, Studio still opens the file just fine
-		-- So there is no need to check for them currently
-
-		-- ? Return early for empty tags (this proved equally as fast when done using counter/next)
-
-		local attrs_n = 0
-		local buffer_size = 4
-		local attrs_sorted = {}
-		local attrs_formatted = table.clone(attrs)
-		for attr, val in attrs do
-			attrs_n += 1
-			attrs_sorted[attrs_n] = attr
-
-			local Type = typeof(val)
-
-			local Descriptor = Binary_Descriptors[Type]
-			local attr_size
-
-			attrs_formatted[attr], attr_size = Descriptor(val)
-
-			buffer_size += 5 + #attr + attr_size
-		end
-
-		table.sort(attrs_sorted)
-
-		local b = buffer.create(buffer_size)
-
-		buffer.writeu32(b, 0, attrs_n)
-
-		local string__descriptor = Binary_Descriptors["string"]
-		local offset = 4
-		for _, attr in attrs_sorted do
-			local b_Name, Name_size = string__descriptor(attr)
-
-			buffer.copy(b, offset, b_Name)
-			offset += Name_size
-
-			buffer.writeu8(b, offset, attr_Type_IDs[typeof(attrs[attr])])
-			offset += 1
-
-			local bb = attrs_formatted[attr]
-
-			buffer.copy(b, offset, bb)
-			offset += buffer.len(bb)
-		end
-
-		return buffer.tostring(b)
-	end
-
-	local function AttenuationSerialize(attenuations)
-		if not next(attenuations) then
-			return "\0" -- ? [CONSTANT] Version byte (likely)
-		end
-
-		local attenuations_n = 0
-
-		local attenuations_sorted = {}
-
-		for key in attenuations do
-			attenuations_n += 1
-			attenuations_sorted[attenuations_n] = key
-		end
-
-		table.sort(attenuations_sorted) -- ? Seems to be sorted by default, just in case
-
-		local b = buffer.create(1 + attenuations_n * 8)
-
-		local offset = 1
-		for _, key in attenuations_sorted do
-			buffer.writef32(b, offset, key)
-			offset += 4
-			buffer.writef32(b, offset, attenuations[key]) -- volume
-			offset += 4
-		end
-
-		return buffer.tostring(b)
-	end
-
-	local function TransformsSerialize(transforms)
-		local transforms_n = #transforms
-
-		if transforms_n == 0 then
-			return "\1\0\0\0\0\0\0\0"
-		end
-
-		local b = buffer.create(8 + transforms_n * 48)
-
-		buffer.writeu32(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-		buffer.writeu32(b, 4, transforms_n)
-
-		local __PACK_F32 = Binary_Descriptors.__PACK_F32
-
-		local offset = 8
-		for _, transform in transforms do
-			local X, Y, Z, R00, R01, R02, R10, R11, R12, R20, R21, R22 = transform:GetComponents()
-
-			local xBasis = __PACK_F32(R00, R01, R02)
-			buffer.copy(b, offset, xBasis)
-			offset += 12
-
-			local yBasis = __PACK_F32(R10, R11, R12)
-			buffer.copy(b, offset, yBasis)
-			offset += 12
-
-			local zBasis = __PACK_F32(R20, R21, R22)
-			buffer.copy(b, offset, zBasis)
-			offset += 12
-
-			local position = __PACK_F32(X, Y, Z)
-			buffer.copy(b, offset, position)
-			offset += 12
-		end
-
-		return buffer.tostring(b)
-	end
-
-	local NotScriptableFixes = { --[[
-		For more info:
-		- https://github.com/luau/UniversalSynSaveInstance/blob/main/Tools/NotScriptable-Related/Potentially%20Missing%20Properties%20Dumper/Potentially%20Missing%20Properties%20Dumper.luau
-		- https://github.com/luau/UniversalSynSaveInstance/blob/main/Tools/NotScriptable-Related/NotScriptable%20Dumper/NotScriptable%20Dumper.py
-		]]
-		Instance = {
-			AttributesSerialize = function(instance)
-				local attrs = instance:GetAttributes()
-
-				if not next(attrs) then
-					return ""
-				end
-
-				return AttributesSerialize(attrs)
-			end,
-			DefinesCapabilities = "Sandboxed",
-			Tags = function(instance)
-				-- https://github.com/RobloxAPI/spec/blob/master/properties/Tags.md
-
-				local tags = service.CollectionService:GetTags(instance) -- ? Seems faster than instance:GetTags
-
-				if #tags == 0 then
-					return ""
-				end
-
-				return table.concat(tags, "\0")
-			end,
-		},
-		Path2D = {
-			PropertiesSerialize = function(instance)
-				local control_points = instance:GetControlPoints()
-				local control_points_n = #control_points
-
-				if control_points_n == 0 then
-					return "\0\0\0\0"
-				end
-
-				local b = buffer.create(4 + control_points_n * 49)
-				buffer.writeu32(b, 0, control_points_n)
-
-				local TypeID_Path2DControlPoint = attr_Type_IDs["Path2DControlPoint"]
-				local Path2DControlPoint_descriptor = Binary_Descriptors["Path2DControlPoint"]
-
-				local offset = 4
-				for i, point in control_points do
-					local buf = Path2DControlPoint_descriptor(point)
-
-					buffer.writeu8(b, offset, TypeID_Path2DControlPoint)
-					offset += 1
-
-					buffer.copy(b, offset, buf)
-					offset += 48
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-		PlayerEmulatorService = {
-			SerializedEmulatedPolicyInfo = function(instance)
-				local EmulatedPolicyInfo = instance:GetEmulatedPolicyInfo()
-
-				if not next(EmulatedPolicyInfo) then
-					return ""
-				end
-
-				return AttributesSerialize(EmulatedPolicyInfo)
-			end,
-		},
-		StyleRule = {
-			PropertiesSerialize = function(instance)
-				local props = instance:GetProperties()
-
-				if not next(props) then
-					return "\0\0\0\0" -- ! Essential
-				end
-
-				return AttributesSerialize(props)
-			end,
-		},
-		StyleQuery = {
-			ConditionsSerialize = function(instance)
-				local props = instance:GetConditions()
-
-				if not next(props) then
-					return "\0\0\0\0"
-				end
-
-				return AttributesSerialize(props)
-			end,
-		},
-		MarkerCurve = {
-			ValuesAndTimes = function(instance)
-				local markers = instance:GetMarkers()
-				local markers_n = #markers
-
-				if markers_n == 0 then
-					-- return "" -- Seems to also work
-					return "\2\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0"
-				end
-
-				local strings_size = 0
-				for i, marker in markers do
-					strings_size += #marker.Value + 1
-				end
-
-				local b = buffer.create(8 + strings_size + 8 + (markers_n * 4))
-
-				-- Values section
-				buffer.writeu32(b, 0, 2) -- Constant
-				buffer.writeu32(b, 4, markers_n)
-
-				local offset = 8
-				for i, marker in markers do
-					local value = marker.Value
-					buffer.writestring(b, offset, value)
-					offset += #value + 1
-					-- buffer.writeu8(b, offset, 0) -- Null terminator
-					-- offset += 1
-				end
-
-				-- Times section (as 2400x scaled integers)
-				buffer.writeu32(b, offset, 1) -- Constant
-				offset += 4
-				buffer.writeu32(b, offset, markers_n)
-				offset += 4
-
-				for i, marker in markers do
-					local scaled_time = math.round(marker.Time * 2400)
-					buffer.writeu32(b, offset, scaled_time)
-					offset += 4
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-		AnimationNodeDefinition = {
-			InputPinData = function(instance)
-				local input_pins = instance:GetInputPins()
-
-				local input_pins_n = #input_pins
-
-				if input_pins_n == 0 then
-					return "\1\0\0\0\0\0\0\0"
-				end
-
-				local buffer_size = 8
-
-				for _, pin in input_pins do
-					buffer_size += 4 + #pin
-				end
-
-				local b = buffer.create(buffer_size)
-
-				buffer.writeu32(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-				buffer.writeu32(b, 4, input_pins_n)
-
-				local string__descriptor = Binary_Descriptors["string"]
-				local offset = 8
-				for _, pin in input_pins do
-					local b_pin, pin_size = string__descriptor(pin)
-
-					buffer.copy(b, offset, b_pin)
-					offset += pin_size
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-		AnimationRigData = {
-			label = function(instance)
-				local labels = instance:GetLabels() -- RobloxScriptSecurity
-				local labels_n = #labels
-
-				if labels_n == 0 then
-					return "\1\0\0\0\0\0\0\0"
-				end
-
-				local b = buffer.create(8 + labels_n * 4)
-
-				buffer.writeu32(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-				buffer.writeu32(b, 4, labels_n)
-
-				local offset = 8
-
-				for _, label in labels do
-					buffer.writeu32(b, offset, label)
-					offset += 4
-				end
-
-				return buffer.tostring(b)
-			end,
-			name = function(instance)
-				local names = instance:GetNames() -- RobloxScriptSecurity
-				local names_n = #names
-
-				if names_n == 0 then
-					return "\1\0\0\0\0\0\0\0"
-				end
-
-				local buffer_size = 8
-
-				for _, name in names do
-					buffer_size += 4 + #name
-				end
-
-				local b = buffer.create(buffer_size)
-
-				buffer.writeu32(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-				buffer.writeu32(b, 4, names_n)
-
-				local offset = 8
-
-				for _, name in names do
-					buffer.writeu32(b, offset, #name)
-					offset += 4
-				end
-				for _, name in names do
-					buffer.writestring(b, offset, name)
-					offset += #name
-				end
-
-				return buffer.tostring(b)
-			end,
-			parent = function(instance)
-				local parents = instance:GetParents() -- RobloxScriptSecurity
-				local parents_n = #parents
-
-				if parents_n == 0 then
-					return "\1\0\0\0\0\0\0\0"
-				end
-
-				local b = buffer.create(8 + #parents * 2)
-
-				buffer.writeu32(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-				buffer.writeu32(b, 4, parents_n)
-
-				local offset = 8
-
-				for _, parent in parents do
-					buffer.writeu16(b, offset, parent) -- ? likely u8 with \0 (Null) terminators but this is safer in case they overflow beyond 255 values
-					offset += 2
-				end
-
-				return buffer.tostring(b)
-			end,
-			postTransform = function(instance)
-				return TransformsSerialize(instance:GetPostTransforms()) -- RobloxScriptSecurity
-			end,
-			preTransform = function(instance)
-				return TransformsSerialize(instance:GetPreTransforms()) -- RobloxScriptSecurity
-			end,
-			transform = function(instance)
-				return TransformsSerialize(instance:GetTransforms()) -- RobloxScriptSecurity
-			end,
-		},
-		AudioDeviceInput = {
-			AccessList = function(instance) -- CanSave & CanLoad false
-				local userid_accesslist = instance:GetUserIdAccessList()
-
-				local uid_n = #userid_accesslist
-
-				if uid_n == 0 then
-					return ""
-				end
-
-				local b = buffer.create(uid_n * 8)
-
-				local __writei64 = Binary_Descriptors.__writei64
-
-				local offset = 0
-				for _, user_id in userid_accesslist do
-					__writei64(b, offset, user_id)
-					offset += 8
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-		AudioEmitter = {
-			AngleAttenuation = function(instance)
-				return AttenuationSerialize(instance:GetAngleAttenuation())
-			end,
-			DistanceAttenuation = function(instance)
-				return AttenuationSerialize(instance:GetDistanceAttenuation())
-			end,
-		},
-		AudioListener = {
-			AngleAttenuation = function(instance)
-				return AttenuationSerialize(instance:GetAngleAttenuation())
-			end,
-			DistanceAttenuation = function(instance)
-				return AttenuationSerialize(instance:GetDistanceAttenuation())
-			end,
-		},
-		--AuroraScript = { -- Class isn't released yet
-		--	AuroraScriptBindingsSerialize = function(instance)
-		--		local Bindings = service.AuroraScriptService:getInstancesForBehavior(instance)
-		--		
-		--		if #Bindings == 0 then
-		--			return ""
-		--		end
-		--		
-		--		local Bindings_Referents = {}
-		--		
-		--		for _, Binding in Bindings do
-		--			table.insert(Bindings_Referents, GetRef(Binding))
-		--		end
-		--		
-		--		return table.concat(Bindings_Referents, "\0")
-		--	end,
-		--},
-		-- DebuggerBreakpoint = {line="Line"}, -- ? This shouldn't appear in live games (try to prove this wrong)
-		BallSocketConstraint = { MaxFrictionTorqueXml = "MaxFrictionTorque" },
-		BasePart = {
-			Color3uint8 = "Color",
-			MaterialVariantSerialized = "MaterialVariant",
-			size = "Size",
-		},
-		DoubleConstrainedValue = { value = "Value" },
-		IntConstrainedValue = { value = "Value" },
-
-		-- CustomEvent = {PersistedCurrentValue=function(instance) -- * Class is Deprecated and :SetValue doesn't seem to affect GetCurrentValue anymore
-		-- 	local Receiver  = instance:GetAttachedReceivers()[1]
-		-- 	if Receiver then
-		-- 		return Receiver:GetCurrentValue()
-		-- 	else
-		-- 		error("No Receiver", 2)
-		-- 	end
-		-- end},
-		Terrain = {
-			AcquisitionMethod = "LastUsedModificationMethod", -- ? Not sure, RobloxScriptSecurity
-			MaterialColors = function(instance) -- https://github.com/RobloxAPI/spec/blob/master/properties/MaterialColors.md
-				local TERRAIN_MATERIAL_COLORS =
-					{ --https://github.com/rojo-rbx/rbx-dom/blob/master/rbx_dom_lua/src/customProperties.lua#L5
-						Enum.Material.Grass,
-						Enum.Material.Slate,
-						Enum.Material.Concrete,
-						Enum.Material.Brick,
-						Enum.Material.Sand,
-						Enum.Material.WoodPlanks,
-						Enum.Material.Rock,
-						Enum.Material.Glacier,
-						Enum.Material.Snow,
-						Enum.Material.Sandstone,
-						Enum.Material.Mud,
-						Enum.Material.Basalt,
-						Enum.Material.Ground,
-						Enum.Material.CrackedLava,
-						Enum.Material.Asphalt,
-						Enum.Material.Cobblestone,
-						Enum.Material.Ice,
-						Enum.Material.LeafyGrass,
-						Enum.Material.Salt,
-						Enum.Material.Limestone,
-						Enum.Material.Pavement,
-					}
-
-				local b = buffer.create(69) -- 69 bytes: 6 reserved + 63 for colors (21 materials * 3 components)
-				local offset = 6 -- 6 reserved bytes
-
-				local RGB_components = { "R", "G", "B" }
-
-				for _, material in TERRAIN_MATERIAL_COLORS do
-					local color = instance:GetMaterialColor(material)
-					for _, component in RGB_components do
-						buffer.writeu8(b, offset, math.floor(color[component] * 255)) -- ? math.floor seems unneeded but it makes it faster
-						offset += 1
-					end
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-		TriangleMeshPart = {
-			FluidFidelityInternal = "FluidFidelity",
-		},
-		MeshPart = { InitialSize = "MeshSize" },
-		PartOperation = { InitialSize = "MeshSize" },
-		Part = { shape = "Shape" },
-		TrussPart = { style = "Style" },
-		FormFactorPart = {
-			formFactorRaw = "FormFactor",
-		},
-		Fire = { heat_xml = "Heat", size_xml = "Size" },
-		Humanoid = { Health_XML = "Health" },
-		HumanoidDescription = {
-			EmotesDataInternal = function(instance)
-				local emotes_data = ""
-				for name, ids in instance:GetEmotes() do
-					emotes_data ..= name .. "^" .. table.concat(ids, "^") .. "^\\"
-				end
-				return emotes_data
-			end,
-			EquippedEmotesDataInternal = function(instance)
-				local equipped_emotes_data = ""
-				for _, emote in instance:GetEquippedEmotes() do
-					equipped_emotes_data ..= emote.Slot .. "^" .. emote.Name .. "\\"
-				end
-				return equipped_emotes_data
-			end,
-		},
-		LocalizationTable = {
-			Contents = function(instance)
-				return instance:GetContents() --service.HttpService:JSONEncode(instance:GetEntries())
-			end,
-		},
-		MaterialService = { Use2022MaterialsXml = "Use2022Materials" }, -- RobloxScriptSecurity
-
-		Model = {
-			ScaleFactor = function(instance)
-				return instance:GetScale()
-			end,
-			WorldPivotData = "WorldPivot", -- TODO This doesn't accurately represent whether optional type property is present or not (it's never nil), gethiddenproperty or gethiddenproperty_fallback is preferred
-		},
-		PackageLink = { PackageIdSerialize = "PackageId", VersionIdSerialize = "VersionNumber" },
-		Players = { MaxPlayersInternal = "MaxPlayers", PreferredPlayersInternal = "PreferredPlayers" }, -- ? Only needed for execs that lack LocalUserSecurity (Level 2, 5, 9), even so, it's a pretty useless information as it can be viewed elsewhere
-
-		StarterPlayer = { AvatarJointUpgrade_Serialized = "AvatarJointUpgrade" },
-		Smoke = { size_xml = "Size", opacity_xml = "Opacity", riseVelocity_xml = "RiseVelocity" },
-		Sound = {
-			xmlRead_MaxDistance_3 = "RollOffMaxDistance", -- * Also MaxDistance
-		},
-		-- ViewportFrame = { -- * Pointless because these reflect CurrentCamera's properties
-		-- 	CameraCFrame = function(instance) -- *
-		-- 		local CurrentCamera = instance.CurrentCamera
-		-- 		if CurrentCamera then
-		-- 			return CurrentCamera.CFrame
-		-- 		else
-		-- 			error("No CurrentCamera", 2)
-		-- 		end
-		-- 	end,
-		-- 	-- CameraFieldOfView =
-		-- },
-		WeldConstraint = {
-			Part0Internal = "Part0",
-			Part1Internal = "Part1",
-			-- State = function(instance)
-			-- 	-- If untouched then default state is 3 (default true)
-			-- 	return instance.Enabled and 1 or 0
-			-- end,
-		},
-		Workspace = {
-			-- SignalBehavior2 = "SignalBehavior", -- * Both are NotScriptable so it doesn't make sense to keep
-			CollisionGroupData = function()
-				local collision_groups = game:GetService("PhysicsService"):GetRegisteredCollisionGroups()
-
-				local col_groups_n = #collision_groups
-
-				if col_groups_n == 0 then
-					return "\1\0"
-				end
-
-				local buffer_size = 2 -- Initial size
-
-				for _, group in collision_groups do
-					buffer_size += 7 + #group.name
-				end
-
-				local b = buffer.create(buffer_size)
-
-				buffer.writeu8(b, 0, 1) -- ? [CONSTANT] Version byte (likely)
-				buffer.writeu8(b, 1, col_groups_n) -- Group count
-
-				local TypeID_int32 = attr_Type_IDs["int32"]
-				local offset = 2
-				for i, group in collision_groups do
-					local name, id, mask = group.name, i - 1, group.mask
-					local name_len = #name
-
-					buffer.writeu8(b, offset, id) -- ID
-					offset += 1
-
-					buffer.writeu8(b, offset, TypeID_int32) -- ? Type ID for int32 (0x04)
-					offset += 1
-
-					buffer.writei32(b, offset, mask) -- Mask value as signed 32-bit integer
-					offset += 4
-
-					buffer.writeu8(b, offset, name_len) -- Name length
-					offset += 1
-					buffer.writestring(b, offset, name) -- Name
-					offset += name_len
-				end
-
-				return buffer.tostring(b)
-			end,
-		},
-	}
-
-	local function FetchAPI()
-		-- Credits @MaximumADHD
-
-		local API_Dump
-
-		local ok, err = pcall(function()
-			local CLIENT_VERSION_str = tostring(CLIENT_VERSION)
-			local ok, result = pcall(readfile, CLIENT_VERSION_str)
-			if
-				ok
-				and result
-				and result ~= ""
-				and pcall(service.HttpService.JSONDecode, service.HttpService, result)
-			then
-				API_Dump = result
-				return
-			end
-
-			local matching_versions, is_matched = {}
-
-			-- * https://setup.rbxcdn.com/versionQTStudio seems to be a bit behind DeployHistory.txt
-			local DeployHistory = string.split(game:HttpGet("https://setup.rbxcdn.com/DeployHistory.txt", true), "\n")
-			for i = #DeployHistory, 1, -1 do
-				local line = DeployHistory[i]
-
-				local file_version = string.match(line, "file version: ([%d, ]+)")
-				if file_version then
-					if string.split(file_version, ", ")[2] == CLIENT_VERSION_str then
-						is_matched = true
-
-						local version_hash = string.match(line, "(version%-[^%s]+)")
-						if version_hash then
-							matching_versions[version_hash] = true
-						end
-					elseif is_matched then
-						break
-					end
-				end
-			end
-
-			for version_hash in matching_versions do
-				ok, result = pcall(
-					game.HttpGet,
-					game,
-					"https://setup.rbxcdn.com/" .. version_hash .. "-Full-API-Dump.json",
-					true
-				)
-				if ok then
-					local o, r = pcall(service.HttpService.JSONDecode, service.HttpService, result)
-					if o then
-						API_Dump = service.HttpService:JSONEncode(r.Classes) -- minify it
-						break
-					end
-				end
-			end
-			if writefile and API_Dump then
-				pcall(writefile, CLIENT_VERSION_str, API_Dump)
-			end
-		end)
-
-		if not ok or not API_Dump then
-			-- * Exact-version dump not found (normal for brand-new client builds). Try the latest dumps in order.
-			if not ok then
-				warn("[DEBUG] Version API Dump lookup errored:", err)
-			end
-
-			local HttpService = service.HttpService
-			local sources = {
-				"https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/Full-API-Dump.json",
-				"https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json",
-				"https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/Mini-API-Dump.json",
-			}
-
-			for _, url in sources do
-				local o, r = pcall(function()
-					local decoded = HttpService:JSONDecode(game:HttpGet(url, true))
-					local classes = decoded and decoded.Classes
-					-- * Make sure the dump has the fields we rely on (Serialization on properties)
-					if type(classes) ~= "table" or #classes == 0 then
-						return nil
-					end
-					for _, class in classes do
-						for _, member in class.Members or {} do
-							if member.MemberType == "Property" then
-								if type(member.Serialization) ~= "table" then
-									return nil
-								end
-								return HttpService:JSONEncode(classes)
-							end
-						end
-					end
-				end)
-				if o and r then
-					API_Dump = r
-					-- * Cache it under this client version so the next run skips all downloads
-					if writefile then
-						pcall(writefile, tostring(CLIENT_VERSION), API_Dump)
-					end
-					break
-				end
-			end
-
-			if not API_Dump then
-				error("Could not download any API Dump (all sources failed)")
-			end
-		end
-
-		local classList = {}
-
-		local ClassesWhitelist, ClassesBlacklist = ClassPropertyExceptions.Whitelist, ClassPropertyExceptions.Blacklist
-
-		for _, API_Class in service.HttpService:JSONDecode(API_Dump) do
-			local ClassProperties, NotSaveableClassProperties, ClassProperties_size, NotSaveableClassProperties_size  = {}, {}, 1, 1
-			local Class = {
-				Properties = ClassProperties,
-				NotSaveableProperties = NotSaveableClassProperties, -- Contains properties that are canload or cansave false in the api dump
-				Superclass = API_Class.Superclass,
-				-- Tags = {},
-				NotCreatable = nil,
-			}
-
-			local ClassName = API_Class.Name
-			local ClassTags = API_Class.Tags
-
-			if ClassTags then
-				local Tags = ArrayToDict(ClassTags, nil, nil, "string")
-				Class.Tags = Tags -- or {}
-				Class.NotCreatable = Tags.NotCreatable
-				Class.Service = Tags.Service
-			end
-
-			local NotScriptableFixClass = NotScriptableFixes[ClassName]
-
-			-- ? Check 96ea8b2a755e55a78aedb55a7de7e83980e11077 commit - If a NotScriptableFix is needed that relies on another NotScriptable Property (which doesn't really make sense in the first place)
-
-			local ClassWhitelist, ClassBlacklist = ClassesWhitelist[ClassName], ClassesBlacklist[ClassName]
-
-			for _, Member in API_Class.Members do
-				-- ? print(game:GetService("ReflectionService"):GetPropertyNames("TextBox"))
-				if Member.MemberType == "Property" then
-					local Serialization = Member.Serialization
-
-					--[[
-						-- ! CanSave replaces "Tags.Deprecated" check because there are some old properties which are deprecated yet have CanSave.
-						Example: Humanoid.Health is CanSave false due to Humanoid.Health_XML being CanSave true (obsolete properties basically) - in this case both of them will Load. (aka PropertyPatches)
-						CanSave being on same level as CanLoad also fixes potential issues with overlapping properties like Color, Color3 & Color3uint8 of BasePart, out of which only Color3uint8 should save
-						This also fixes everything in IgnoreClassProperties automatically without need to hardcode :)
-						A very simple fix for many problems that saveinstance scripts encounter!
-					--]]
-					local PropertyName = Member.Name
-
-					local MemberTags = Member.Tags
-
-					local ValueType = Member.ValueType
-					local ValueType_Name = ValueType.Name
-
-					if (645 <= CLIENT_VERSION and ValueType_Name == "Content") or (MemberTags and ArrayToDict(MemberTags)["WriteOnly"]) then -- TODO: Remove the content part after Roblox adds a descriptor for it
-						continue
-					end
-
-					local Special, PreferredDescriptorName
-
-					if MemberTags then
-						for _, tag in MemberTags do
-							if type(tag) == "table" then
-								PreferredDescriptorName = tag.PreferredDescriptorName
-								if PreferredDescriptorName and Special then
-									break
-								end
-							elseif tag == "NotScriptable" then
-								Special = true
-								if PreferredDescriptorName then
-									break
-								end
-							end
-						end
-					end
-
-					-- if not Special then
-					local Property = {
-						Name = PropertyName,
-						Category = ValueType.Category,
-						-- Default = Member.Default,
-						-- Tags = MemberTags,
-						ValueType = ValueType_Name,
-
-						Special = Special,
-
-						CanRead = nil,
-					}
-
-					if string.sub(ValueType_Name, 1, 8) == "Optional" then
-						-- Extract the string after "Optional"
-						Property.Optional = string.sub(ValueType_Name, 9)
-					end
-
-					if NotScriptableFixClass then
-						local NotScriptableFix = NotScriptableFixClass[PropertyName]
-						if NotScriptableFix then
-							Property.Fallback = type(NotScriptableFix) == "function" and NotScriptableFix
-								or PreferredDescriptorName and function(instance)
-									local o, r = pcall(index, instance, PreferredDescriptorName)
-									if o then
-										return r
-									end
-									return instance[NotScriptableFix]
-								end
-								or function(instance)
-									return instance[NotScriptableFix]
-								end
-						end
-					elseif PreferredDescriptorName then
-						Property.Fallback = function(instance)
-							return instance[PreferredDescriptorName]
-						end
-					end
-					if ((Serialization.CanSave and Serialization.CanLoad) or ClassWhitelist and ClassWhitelist[PropertyName]) and not (ClassBlacklist and ClassBlacklist[PropertyName]) then
-						ClassProperties[ClassProperties_size] = Property
-						ClassProperties_size += 1
-					else
-						NotSaveableClassProperties[NotSaveableClassProperties_size] = Property
-						NotSaveableClassProperties_size += 1
-					end
-					-- end
-				end
-			end
-
-			classList[ClassName] = Class
-		end
-
-		-- classList.Instance.Properties.Parent = nil -- ? Not sure if this is a better option than filtering through properties to remove this
-
-		return classList
-	end
-
-	local ok, result = pcall(FetchAPI)
-	if ok then
-		ClassList = result
-	else
-		warn("Failed to load the API Dump")
-		warn(result)
-		return
-	end
-end
-
-local GLOBAL_ENV = getgenv and getgenv() or _G or shared
-
--- * Clear stale "already running" flags left behind by earlier runs that crashed,
--- * otherwise saveinstance silently does nothing until you rejoin
-GLOBAL_ENV.USSI = nil
-for key in GLOBAL_ENV do
-	if type(key) == "string" and (string.sub(key, -6) == ".rbxlx" or string.sub(key, -7) == ".rbxmx") then
-		GLOBAL_ENV[key] = nil
-	end
-end
-
---[=[
-# Options Documentation
-> [!NOTE]
-All options are case insensitive.
-- __DEBUG_MODE: `boolean`
-  - This will print debug logs to console about unusual scenarios. Recommended to enable if you wish to help us improve our products and find bugs / issues with it!
-  - Default: false
-- Crashlog: `boolean`
-  - Logs every instance saved and property read to a file. Useful for debugging crashes.
-  - Default: false
-- ReadMe: `boolean`
-  - Includes a script parented to game in the file, containing credits, fixes, and the options used to generate the file.
-  - Default: true
-- SafeMode: `boolean`
-  - Kicks you before Saving, which prevents you from being detected in any game.
-  - Default: false
-- DisableGethiddenpropertyFallback: `boolean`
-  - Prevents detections in some games
-  - Default: true if executor gethiddenproperty is available and passes tests and the executor isn't Nihon, false otherwise
-- ShutdownWhenDone: `boolean`
-  - Shuts the game down after saveinstance is finished.
-  - Default: false
-- AntiIdle: `boolean`
-  - Prevents the 20-minute-Idle Kick.
-  - Default: true
-- Anonymous: `boolean | table`
-  - Cleans the file of any info related to your account like: Name, UserId.
-  - This is useful for some games that might store that info in GUIs or other Instances.
-  - Might potentially mess up parts of strings that contain characters that match your Name or parts of numbers that match your UserId.
-  - By default this replaces your Name with "Roblox" and UserId with "1".
-  - These replacements can be customized by providing a table with a name and userid. Ex: {Name = "Roblox", UserId = "1"}
-  - Default: false
-- ShowStatus: `boolean`
-  - Shows what Saveinstance is currently doing in a GUI.
-  - Default: true
-- Callback: `function`
-  - If set, the serialized data will be sent to the callback function instead of to file.
-  - Parameters:
-    - totalstr: The serialized data (`string`)
-    - chucks: An internal table used by the saveinstance (`table`)
-    - totalsize: The size of totalstr in bytes (`integer`)
-  - Default: false
-- mode: `string | table`
-  - Controls what instances to save.
-  - Valid Modes:
-    - optimized: Saves a hardcoded list of services, best for general use.
-    - full: Saves all services.
-    - scripts: Only saves direct children of the instance being saved that contain scripts
-      - This is useless as if the instance being saved is game, everything in workspace will be saved if there is one script in there (so for now, use a standalonescript dumper)
-    - To create a custom mode, provide a table of strings with each string being a service name to save.
-  - Change this to invalid mode like "invalid" if you only want ExtraInstances.
-  - "optimized" mode is NOT supported with @Object option.
-  - Default: "optimized"
-- noscripts: `boolean`
-  - Disables scripts from decompiling.
-  - Aliases: Decompile (inverse, takes priority)
-  - Default: false
-- scriptcache: `boolean`
-  - Caches decompiled scripts, so if a script with the same bytecode appears in a game multiple times, it only needs to be decompiled once.
-  - Default: true
-- decomptype: `string`
-  - "custom" - for a built-in custom decompiler.
-  - Uses Konstant 2.1, locally hosted instead of the API to increase speed. ([Konstant Discord Server](https://discord.gg/brNTY8nX8t), [Konstant Decompiled Source Code](https://raw.githubusercontent.com/Devraj2010isme/BetterSaveinstance/refs/heads/main/Dependencies/Konstant%20V2.1.luau))
-  - Default: Your executor's decompiler, if available. Otherwise uses "custom" if not.
-- timeout: `number`
-  - If the decompilation run time exceeds this value it gets cancelled.
-  - Set to -1 to disable timeout (unreliable).
-  - Aliases: DecompileTimeout
-  - Default: 10
-- DecompileJobless: `boolean`
-  - Includes already decompiled code in the output. No new scripts are decompiled.
-  - Enables the option ScriptCache
-  - Default: false
-- SaveBytecode: `boolean`
-  -  Includes bytecode in the output. Useful if you wish to be able to decompile it yourself later.
-  -  Default: false
-- SaveCompilationErrors: `boolean`
-  - If a script fails to compile, this option saves the compilation error in the script instead of trying to pass it to the decompiler (or savebytecode), which will always result in a fail.
-  - Also applies when decompilation is disabled
-  - Default: true
-- SaveBytecodeIfDecompilerFails: `boolean`
-  - Includes bytecode in the output ONLY in these cases: if the decompiler fails (works on most decompilers), if noscripts is enabled, or if the decompiler isn't found. Useful if you wish to be able to decompile it yourself later.
-  - Option Savebytecode takes priority over this. 
-  - Default: false
-- SaveAsAttributes `boolean`
-  - Saves properties that cannot be saved or loaded by roblox studio (CanSave or CanLoad = false in the api dump) by converting them into attributes.
-  - These properties aren't saved otherwise, but nothing too useful is in them.
-  - Creates a Configuration instance parented to game that contains game's properties called DataModelProperties.
-  - Attribute Name Format: Prefix `__NotSaveable_` then the property name with all non alphanumeric characters removed besides underscores.
-  - Default: false
-- DecompileIgnore: `{Instance | Instance.ClassName | [Instance.ClassName]={Instance.Name}}`
-  - Ignores match & its descendants by default. To Ignore only the instance itself set the value to = false. Examples: "Chat", - Matches any instance with "Chat" ClassName, Players = {"MyPlayerName"} - Matches "Players" Class AND "MyPlayerName" Name ONLY, workspace - matches Instance by reference, [workspace] = false - matches Instance by reference and only ignores the instance itself and not its descendants.
-  - Default: {TextChatService}
-- IgnoreList: `{Instance | Instance.ClassName | [Instance.ClassName]={Instance.Name}}`
-  - Prevents instances from saving.
-  - Structure is similar to @DecompileIgnore except = false meaning if you ignore one instance it will automatically ignore its descendants.
-  - Aliases: InstancesBlacklist 
-  - Default: {CoreGui, CorePackages}
-- ExtraInstances: `{Instance}`
-  - If used with any invalid mode (like "invalidmode") it will only save these instances.
-  - Default: {}
-- IgnoreProperties: `table`
-  - Ignores properties by Name.
-  - Default: {}
-- SaveCacheInterval: `number`
-  - The less the value the more often it saves, but that would mean less performance due to constantly saving.
-  - Default: 0x1600 * 10
-- FilePath: `string`
-  - Must only contain the name of the file, no file extension.
-  - EX: FilePath = "Place" not "Place.rbxlx"
-  - Aliases: FileName
-  - Default: false
-- AvoidFileOverwrite `boolean`
-  - Prevents writing to place files that already exist.
-  - Default: true
-- Object: `Instance`
-  - If provided, saves as .rbxmx (Model file) instead. If Object is game, it will be saved as a .rbxl file. MUST BE AN INSTANCE REFERENCE, FOR EXAMPLE - game.Workspace. "optimized" mode is NOT supported with this option. If IsModel is set to false then Object specified here will be saved as a place file.
-  - Default: false
-- IsModel: `boolean`
-  - Saves the file as a model (.rbxmx).
-  - If Object is specified then sets to true automatically, unless you set it to false.
-  - Default: false
-- NilInstances: `boolean`
-  - Save instances that aren't parented (parented to nil) in the folder game["Nil Instances"]
-  - Enables SaveNotCreatable
-  - Default: false
-- NilInstancesFixes: `{[Instance.ClassName]=function}`
-  - This can cause some Classes to be fixed even though they might not need the fix (better be safe than sorry though). For example, Bones inherit from Attachment if we don't define them in the NilInstancesFixes then this will catch them anyways. TO AVOID THIS BEHAVIOR USE THIS EXAMPLE: {ClassName_That_Doesnt_Need_Fix = false}.
-  - Default: {Animator = function, AdPortal = function, Attachment = function, BaseWrap = function, PackageLink = function}
-- IgnoreDefaultProperties: `boolean`
-  - Ignores default properties during saving.
-  - Aliases: IgnoreDefaultProps
-  - Default: true
-- IgnoreNotArchivable: `boolean`
-  - Ignores the Archivable property and saves Non-Archivable instances.
-  - Aliases: IgnoreArchivable 
-  - Default: true
-- IgnorePropertiesOfNotScriptsOnScriptsMode: `boolean`
-  - Ignores properties of every instance that is not a script in "scripts" mode.
-  - Default: false
-- IgnoreSpecialProperties: `boolean`
-  - Prevents calls to gethiddenproperty and uses fallback methods instead. This also helps with crashes. If your file is corrupted after saving, you can try turning this on.
-  - Default: false (except on the executors Xeno (includes JJSploit) and Solara)
-- IsolateLocalPlayer: `boolean`
-  - Saves Children of LocalPlayer as separate folder and prevents any instance of ClassName Player with .Name identical to LocalPlayer.Name from saving.
-  - Enables SaveNotCreatable
-  - Aliases: IsolatePlayerGui
-  - Default: false
-- IsolateStarterPlayer: `boolean`
-  - If enabled, StarterPlayer will be cleared and the saved starter player will be placed into folders.
-  - Default: false
-- IsolateLocalPlayerCharacter: `boolean`
-  - Saves Children of LocalPlayer.Character as separate folder, and prevents the character from saving in workspace.
-  - Enables SaveNotCreatable
-  - Default: false
-- RemovePlayerCharacters: `boolean`
-  - Ignore player characters while saving.
-  - Enables SaveNotCreatable automatically
-  - Aliases: SavePlayerCharacters (inverse, takes priority)
-  - Default: true
-- SaveNotCreatable: `boolean`
-  - Includes non-serializable instances as Folder objects (Name is misleading as this is mostly a fix for certain NilInstances and isn't always related to NotCreatable).
-  - The instances this is applied to is controlled by NotCreatableFixes
-  - Default: false
-- NotCreatableFixes: `table<Instance.ClassName>`
-  - The instances to convert using SaveNotCreatable
-  - {"Player"} is the same as {Player = "Folder"}; Format like {SpawnLocation = "Part"} is only to be used when SpawnLocation inherits from "Part" AND "Part" is Creatable.
-  - Default: {["CloudLocalizationTable"] = "LocalizationTable", ["InputObject"] = "Folder", ["LodDataEntity"] = "Folder", ["LodDataService"] = "Folder", ["Translator"] = "Folder", ["TextChatMessage"] = "Folder", [""] = "Folder", ["AnimationTrack"] = "Folder", ["Player"] = "Folder", ["PlayerGui"] = "Folder", ["PlayerScripts"] = "Folder", ["PlayerMouse"] = "Folder", ["ScreenshotHud"] = "Folder", ["StudioData"] = "Folder", ["TextSource"] = "Folder", ["TouchTransmitter"] = "Folder", ["Dragger"] = "Folder", ["AdvancedDragger"] = "Folder", ["Platform"] = "Part", ["Status"] = "Model"}
- - SavePropsAsAttributesForNotCreatableFixes
-   - Converts CanSave/CanLoad properties of instances with a NotCreatableFix which can't be saved otherwise into attributes.
-   - Enables SaveNotCreatable
-   - Doesn't save properties when they are already saved normally. (Ex: In the spawnlocation example above, only properties that only apply to the spawnlocation, not the part will be saved)
-   - Attribute Name Format: Same as SaveAsAttributes but with the prefix `__NotCreatableFix_`.
-   - Default: false
-- IsolatePlayers: `boolean`
-  - Saves players in a seperate folder.
-  - Enables SaveNotCreatable
-  - Aliases: SavePlayers, RemovePlayers (inverse, takes priority)
-  - Default: false
-- AlternativeWritefile: `boolean`
-  - Splits file content string into segments and writes them using appendfile. This might help with crashes when it starts writing to file. Though there is a risk of appendfile working incorrectly on some executors.
-  - Default: true (except on the executors JJSploit, Xeno, Zorara)
-- IgnoreDefaultPlayerScripts: `boolean`
-  - Ignores Default PlayerScripts like PlayerModule & RbxCharacterSounds. Prevents crashes on certain Executors.
-  - Default: true
-- IgnoreSharedStrings: `boolean`
-  - Prevents the value type "SharedString" from saving. Prevents Crashes on some executors.
-  - Default: true (except on the executors Wave, Zenith, Swift, Potassium, Volcano, Velocity, Codex, and Nihon, as they are confirmed to support sharedstrings.)
-- SharedStringOverwrite: `boolean`
-  - SharedStrings can also be used for ValueTypes that aren't SharedString, this behavior is not documented anywhere but makes sense (Could create issues though, due to potential ValueType mix-up, only works on certain types which are all base64 encoded so far).
-  - Reason: Allows for potential smaller file size (can also be bigger in some cases).
-  - Default: false
-- IgnoreSpecialStrings: `boolean`
-  - Prevents special properties with the type "string" from being read by gethiddenproperty. Prevents crashes on some executors.
-  - Default: false (except on the executor Velocity)
-- IgnoreSpecialClassProperties: `boolean`
-  - Prevents special properties with the category "Class" (Properties with instance values) from being read by gethiddenproperty. Prevents crashes on some executors
-  - Default: false (except on the executor Velocity)
-- TreatUnionsAsParts: `boolean`
-  - Converts all UnionOperations to Parts. Useful if your Executor isn't able to save (read) Unions, because otherwise they will be invisible.
-  - Default: false (except on Solara, Xeno, and JJSploit)
-# Function Documentation
-- SynSaveInstance.saveinstance(
-  - Yields
-  - Parameter_1: `variant<table,table<Instance>>`
-    - Can either be SynSaveInstance.CustomOptions table or a filled with instances ({Instance}).
-    - If it is filled with instances, then it will be treated as ExtraInstances with an invalid mode and IsModel will be true.
-  - Parameter_2: `table`
-    - Optional
-    - If present, then Parameter_2 will be assumed to be SynSaveInstance.CustomOptions table.
-    - If Parameter_1 is an Instance, then it will be assumed to be SynSaveInstance.CustomOptions table.Object.
-    - If Parameter_1 is a table filled with instances ({Instance}), then it will be assumed to be SynSaveInstance.CustomOptions table.ExtraInstances and IsModel will be true
-    - This exists for sake compatibility with saveinstance(game, {})
-- ) → ()
-]=]
-
-local function synsaveinstance(CustomOptions, CustomOptions2)
-	if GLOBAL_ENV.USSI then
-		warn("[SaveInstance] Already starting up, ignoring this call")
-		return
-	end
-	GLOBAL_ENV.USSI = true
-	print("[SaveInstance] Starting...")
-	do
-		local setthreadidentity = global_container.setthreadidentity
-		if setthreadidentity then
-			pcall(setthreadidentity, 8) -- ? Arceus X Fix
-		end
-	end
-
-	local currentstr, currentsize, totalsize, chunks = "", 0, 0, table.create(1)
-	local savebuffer, savebuffer_size = {}, 1
-	local header =
-		'<!-- Saved by UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw --><roblox version="4">'
-
-	local StatusText
-
-	local OPTIONS = {
-		mode = "optimized",
-		noscripts = false,
-		scriptcache = true,
-		decomptype = "",
-		timeout = 10,
-		-- * New:
-		__DEBUG_MODE = false,
-		DisableGethiddenpropertyFallback = (gethiddenproperty and EXECUTOR_NAME ~= "Nihon") or false,
-		Crashlog = false,
-		-- Binary = false, -- true in syn newer versions (false in our case because no binary support yet), Description: Saves everything in Binary Mode (rbxl/rbxm).
-		Callback = false,
-		--Clipboard/CopyToClipboard = false, -- Description: If set to true, the serialized data will be set to the clipboard, which can be later pasted into studio easily. Useful for saving models. (Binary Only)
-		-- MaxThreads = 3 -- Description: The number of decompilation threads that can run at once. More threads means it can decompile for scripts at a time.
-		-- DisableCompression = false, --Description: Disables compression in the binary output
-
-		DecompileJobless = false,
-		DecompileIgnore = { -- * Clean these up (merged Old Syn and New Syn)
-			-- "Chat",
-			"TextChatService",
-			ModuleScript = nil,
-		},
-		IgnoreDefaultPlayerScripts = true,
-		SaveBytecode = false,
-		SaveBytecodeIfDecompilerFails = false,
-		SaveCompilationErrors = true,
-		IgnoreProperties = {},
-
-		IgnoreList = { "CoreGui", "CorePackages" },
-		SaveAsAttributes = false,
-		ExtraInstances = {},
-		NilInstances = false,
-		NilInstancesFixes = {},
-
-		SaveCacheInterval = 0x1600 * 10,
-		ShowStatus = true,
-		SafeMode = false,
-		ShutdownWhenDone = false,
-		AntiIdle = true,
-		Anonymous = false,
-		ReadMe = true,
-		FilePath = false,
-		AvoidFileOverwrite = true,
-		Object = false,
-		IsModel = false,
-
-		IgnoreDefaultProperties = true,
-		IgnoreNotArchivable = true,
-		IgnorePropertiesOfNotScriptsOnScriptsMode = false,
-		IgnoreSpecialProperties = ArrayToDict({"Xeno", "Solara"})[EXECUTOR_NAME] or false, -- ! Please submit more Executors that crash on gethiddenproperty (with this disabled basically). Xeno (also JJSploit, which uses Xeno's api and has the same identifyexecutor() as Xeno) is because gethiddenproperty returns 0 when it can't read a property instead of failing. Solara's gethiddenproperty is just slow.
-
-		IsolateLocalPlayer = false, --  #service.StarterGui:GetChildren() == 0
-		IsolateLocalPlayerCharacter = false,
-		IsolatePlayers = false,
-		IsolateStarterPlayer = false,
-		RemovePlayerCharacters = true,
-
-		SaveNotCreatable = false,
-		NotCreatableFixes = {
-			["CloudLocalizationTable"] = "LocalizationTable",
-			["InputObject"] = "Folder",
-			["LodDataEntity"] = "Folder",
-			["LodDataService"] = "Folder",
-			-- ["Path"] = "Folder",
-			["Translator"] = "Folder",
-			["TextChatMessage"] = "Folder",
-			[""] = "Folder", -- * FilteredSelection
-			["AnimationTrack"] = "Folder",
-			["Player"] = "Folder",
-			["PlayerGui"] = "Folder",
-			["PlayerScripts"] = "Folder",
-			["PlayerMouse"] = "Folder",
-			["ScreenshotHud"] = "Folder",
-			["StudioData"] = "Folder",
-			["TextSource"] = "Folder",
-			["TouchTransmitter"] = "Folder",
-			["Dragger"] = "Folder",
-			["AdvancedDragger"] = "Folder",
-			["Platform"] = "Part",
-			["Status"] = "Model", -- gets created by studio automatically usually so there will be duplicates due to this
-			-- ["CoreScript"] = "Script", -- useless
-			-- ["ChatWindowMessageProperties"] = "TextChatMessageProperties", -- ? Not needed as this can be derived with ChatWindowConfiguration.DeriveNewMessageProperties
-		},
-		SavePropsAsAttributesForNotCreatableFixes = false,
-		-- ! Risky
-
-		IgnoreSharedStrings = not ArrayToDict({ "Wave", "Zenith", "Swift", "Potassium", "Volcano", "Velocity", "Codex", "Nihon" })[EXECUTOR_NAME],
-		SharedStringOverwrite = false,
-		IgnoreSpecialStrings = ArrayToDict({"Velocity"})[EXECUTOR_NAME] or false,
-		IgnoreSpecialClassProperties = ArrayToDict({"Velocity"})[EXECUTOR_NAME] or false,
-		TreatUnionsAsParts = ArrayToDict({ "Solara", "Xeno", "Zorara" })[EXECUTOR_NAME] or false,
-		AlternativeWritefile = not ArrayToDict({"Xeno", "Zorara"})[EXECUTOR_NAME],
-
-		OptionsAliases = { -- You can't really modify these as a user
-			DecompileTimeout = "timeout",
-			FileName = "FilePath",
-			IgnoreArchivable = "IgnoreNotArchivable",
-			IgnoreDefaultProps = "IgnoreDefaultProperties",
-			InstancesBlacklist = "IgnoreList",
-			IsolatePlayerGui = "IsolateLocalPlayer",
-			SaveNonCreatable = "SaveNotCreatable",
-			SavePlayers = "IsolatePlayers",
-
-		},
-	}
-
-	local OPTIONS_lowercase, CustomOptions_valid = {}, {}
-	for option_name in OPTIONS do
-		local option_name_lowercase = string.lower(option_name)
-		if OPTIONS_lowercase[option_name_lowercase] then
-			warn("DUPLICATE OPTION", option_name)
-		else
-			OPTIONS_lowercase[option_name_lowercase] = option_name
-		end
-	end
-	for option_alias, option_name in OPTIONS.OptionsAliases do
-		local option_name_lowercase = string.lower(option_alias)
-		if OPTIONS_lowercase[option_name_lowercase] then
-			warn("DUPLICATE ALIAS", option_alias)
-		else
-			OPTIONS_lowercase[option_name_lowercase] = option_name
-		end
-	end
-
-	do -- * Load Settings
-		local function construct_NilinstanceFix(Name, ClassName, Separate)
-			return function(instance, instancePropertyOverrides)
-				local Exists
-
-				if not Separate then
-					Exists = OPTIONS.NilInstancesFixes[Name]
-				end
-
-				local Fix
-
-				local DoesntExist = not Exists
-				if DoesntExist then
-					Fix = Instance.new(ClassName)
-					if not Separate then
-						OPTIONS.NilInstancesFixes[Name] = Fix
-					end
-					-- Fix.Name = Name
-
-					instancePropertyOverrides[Fix] =
-						{ __SaveSpecific = true, __Children = { instance }, Properties = { Name = Name } }
-				else
-					Fix = Exists
-					table.insert(instancePropertyOverrides[Fix].__Children, instance)
-				end
-
-				-- InstancesOverrides[instance].Parent = AnimationController
-				if DoesntExist then
-					return Fix
-				end
-			end
-		end
-
-		-- TODO: Merge BaseWrap & Attachment & AdPortal fix (put all under MeshPart container)
-		-- TODO?:
-		-- DebuggerWatch DebuggerWatch must be a child of ScriptDebugger
-		-- PluginAction Parent of PluginAction must be Plugin or PluginMenu that created it!
-		OPTIONS.NilInstancesFixes.Animator = 
-			construct_NilinstanceFix("Animator has to be placed under Humanoid or AnimationController", "AnimationController")
-		OPTIONS.NilInstancesFixes.AdPortal = 
-			construct_NilinstanceFix("AdPortal must be parented to a Part", "Part")
-		OPTIONS.NilInstancesFixes.Attachment =
-			construct_NilinstanceFix("Attachments must be parented to a BasePart or another Attachment", "Part") -- * Bones inherit from Attachments
-		OPTIONS.NilInstancesFixes.BaseWrap =
-			construct_NilinstanceFix("BaseWrap must be parented to a MeshPart", "MeshPart")
-		OPTIONS.NilInstancesFixes.PackageLink =
-			construct_NilinstanceFix("Package already has a PackageLink", "Folder", true)
-		if CustomOptions2 and type(CustomOptions2) == "table" then
-			local tmp = CustomOptions
-			local Type = typeof(tmp)
-			CustomOptions = CustomOptions2
-			if Type == "Instance" then
-				CustomOptions.Object = tmp
-			elseif Type == "table" and typeof(tmp[1]) == "Instance" then
-				CustomOptions.ExtraInstances = tmp
-				OPTIONS.IsModel = true
-			end
-		end
-
-		local Type = typeof(CustomOptions)
-
-		if Type == "table" then
-			if typeof(CustomOptions[1]) == "Instance" then
-				OPTIONS.mode = "invalidmode"
-				OPTIONS.ExtraInstances = CustomOptions
-				OPTIONS.IsModel = true
-				CustomOptions = {}
-			else
-				for key, value in CustomOptions do
-					local option = OPTIONS_lowercase[string.lower(key)]
-
-					if option then
-						OPTIONS[option] = value
-						CustomOptions_valid[option] = true
-					end
-				end
-				local Decompile = CustomOptions.Decompile
-				if Decompile ~= nil then
-					OPTIONS.noscripts = not Decompile
-				end
-				local SavePlayerCharacters = CustomOptions.SavePlayerCharacters
-				if SavePlayerCharacters ~= nil then
-					OPTIONS.RemovePlayerCharacters = not SavePlayerCharacters
-				end
-				local RemovePlayers = CustomOptions.RemovePlayers
-				if RemovePlayers ~= nil then
-					OPTIONS.IsolatePlayers = not RemovePlayers
-				end
-			end
-		elseif Type == "Instance" then
-			OPTIONS.mode = "invalidmode"
-			OPTIONS.Object = CustomOptions
-			CustomOptions = {}
-		else
-			CustomOptions = {}
-		end
-	end
-	
-	if not writefile and not OPTIONS.Callback then
-		warn('Function "writefile" is NOT available\nUse the Option "Callback" instead for now (check docs)')
-		GLOBAL_ENV.USSI = nil
-		return
-	end
-	
-	local gethiddenproperty_fallback
-	if not OPTIONS.DisableGethiddenpropertyFallback then
-		local UGCValidationService -- = service.UGCValidationService
-
-		gethiddenproperty_fallback = function(instance, propertyName)
-			if not UGCValidationService then
-				UGCValidationService = service.UGCValidationService
-			end
-			return UGCValidationService:GetPropertyValue(instance, propertyName) -- TODO Sadly there's no way to tell whether value is actually nil or the function just couldn't read it (always returns nil for "Class" category properties)
-			-- TODO `category ~= "Class"` causes WeldConstraint Part1Internal to be read as nil and not get unfiltered. Currently, there are no properties of category "Class" that match the following: NotScriptable, can be read with gethiddenproperty_fallback accurately (it always outputs nil for "Class" category, making that check useless anyway) & don't have a NotScriptableFix.
-		end
-	end
-	
-	if OPTIONS.IgnoreDefaultPlayerScripts then
-		-- TODO This is a bad workaround, find a better automatic way. (LuaSourceContainer.isPlayerScript doesn't work, as it is always false)
-		local DecompileIgnore = OPTIONS.DecompileIgnore
-		local default_scripts = ArrayToDict({
-			ModuleScript = { "PlayerModule" },
-			LocalScript = {
-				"BubbleChat",
-				"ChatScript",
-				"PlayerScriptsLoader",
-				"RbxCharacterSounds",
-			},
-		}, true)
-
-		local function ignorePath(path)
-			if path then
-				for _, child in path:GetChildren() do
-					local class_match = default_scripts[child.ClassName]
-					if class_match then
-						local name_match = class_match[child.Name]
-						if name_match then
-							table.insert(DecompileIgnore, child)
-						end
-					end
-				end
-			end
-		end
-
-		ignorePath(service.StarterPlayer:FindFirstChildOfClass("StarterPlayerScripts"))
-
-		local LocalPlayer = service.Players.LocalPlayer
-		if LocalPlayer then
-			ignorePath(LocalPlayer:FindFirstChildOfClass("PlayerScripts"))
-		end
-	end
-
-	local InstancesOverrides = {}
-
-	local DecompileIgnore, IgnoreList, IgnoreProperties, NotCreatableFixes =
-		ArrayToDict(OPTIONS.DecompileIgnore, true),
-		ArrayToDict(OPTIONS.IgnoreList, true),
-		ArrayToDict(OPTIONS.IgnoreProperties),
-		ArrayToDict(OPTIONS.NotCreatableFixes, true, "Folder")
-		
-	local Crashlog = OPTIONS.Crashlog
-	local __DEBUG_MODE = OPTIONS.__DEBUG_MODE
-	local old_warn
-	
-	if Crashlog and not old_warn then
-		if writefile and appendfile then
-			__DEBUG_MODE = true
-			local CRASHLOG_ID = service.HttpService:GenerateGUID(false)
-			writefile("CRASHLOG_"..CRASHLOG_ID, "BetterSaveinstance crashlog (id:"..CRASHLOG_ID..", placeid:"..tostring(game.PlaceId)..") below")
-			Crashlog = function(text)
-				appendfile("CRASHLOG_"..CRASHLOG_ID, "\n ["..tostring(DateTime.now().UnixTimestampMillis).."] "..text)
-			end
-			old_warn = warn
-			function warn(...)
-				old_warn(...)
-				local text = table.concat({...}, " ")
-				Crashlog(text)
-			end
-		else
-			warn("The functions writefile and appendfile are required for option Crashlog")
-		end
-	end
-
-	if __DEBUG_MODE and type(__DEBUG_MODE) ~= "function" then
-		__DEBUG_MODE = warn
-	end
-
-	local FilePath = OPTIONS.FilePath
-	local SaveCacheInterval = OPTIONS.SaveCacheInterval
-	local ToSaveInstance = OPTIONS.Object
-	local IsModel = OPTIONS.IsModel
-
-	if ToSaveInstance and CustomOptions.IsModel == nil then
-		IsModel = true
-	end
-
-	local IgnoreDefaultProperties = OPTIONS.IgnoreDefaultProperties
-	local IgnoreNotArchivable = not OPTIONS.IgnoreNotArchivable
-	local IgnorePropertiesOfNotScriptsOnScriptsMode = OPTIONS.IgnorePropertiesOfNotScriptsOnScriptsMode
-
-	local old_gethiddenproperty
-	if OPTIONS.IgnoreSpecialProperties and gethiddenproperty then
-		old_gethiddenproperty = gethiddenproperty
-		gethiddenproperty = nil
-	end
-	
-	local SaveAsAttributes = OPTIONS.SaveAsAttributes
-	local SaveNotCreatable = OPTIONS.SaveNotCreatable
-	local SavePropsAsAttributesForNotCreatableFixes = OPTIONS.SavePropsAsAttributesForNotCreatableFixes
-	if SavePropsAsAttributesForNotCreatableFixes then
-		SaveNotCreatable = true
-	end
-	local TreatUnionsAsParts = OPTIONS.TreatUnionsAsParts
-
-	local DecompileJobless = OPTIONS.DecompileJobless
-	if DecompileJobless then
-		OPTIONS.scriptcache = true
-	end
-	local ScriptCache = OPTIONS.scriptcache and getscriptbytecode
-
-	local Timeout = OPTIONS.timeout
-	local Anonymous
-	if OPTIONS.Anonymous then
-		Anonymous = type(OPTIONS.Anonymous) == "table" and OPTIONS.Anonymous
-						or { UserId = "1", Name = "Roblox" }
-	end
-	local IgnoreSharedStrings = OPTIONS.IgnoreSharedStrings
-	local SharedStringOverwrite = OPTIONS.SharedStringOverwrite
-	local IgnoreSpecialStrings = OPTIONS.IgnoreSpecialStrings
-	local IgnoreSpecialClassProperties = OPTIONS.IgnoreSpecialClassProperties
-	local ldeccache = GLOBAL_ENV.scriptcache
-
-	local DecompileIgnoring, ToSaveList, ldecompile, placename, elapse_t, SaveNotCreatableWillBeEnabled, RecoveredScripts
-
-	if OPTIONS.ReadMe then
-		RecoveredScripts = {}
-	end
-
-	if ScriptCache and not ldeccache then
-		ldeccache = {}
-		GLOBAL_ENV.scriptcache = ldeccache
-	end
-
-	if ToSaveInstance == game then
-		OPTIONS.mode = "full"
-		ToSaveInstance = nil
-		IsModel = nil
-	end
-
-	local function isLuaSourceContainer(instance)
-		return instance:IsA("LuaSourceContainer")
-	end
-
-	do
-		local mode = OPTIONS.mode
-		local modetype = type(mode) -- if mode is a table of strings then it is a custom mode
-		if modetype == "string" then
-			mode = string.lower(mode)
-		end
-		local tmp = table.clone(OPTIONS.ExtraInstances)
-
-		local PlaceName = game.PlaceId
-
-		pcall(function()
-			PlaceName ..= " " .. service.MarketplaceService:GetProductInfo(PlaceName).Name
-		end)
-
-		local function sanitizeFileName(str)
-			return string.sub(string.gsub(string.gsub(string.gsub(str, "[^%w _]", ""), " +", " "), " +$", ""), 1, 240)
-		end
-
-		if ToSaveInstance then
-			if mode == "optimized" then -- ! NOT supported with Model file mode
-				mode = "full"
-			end
-
-			for _, key in
-				{
-					"IsolateLocalPlayer",
-					"IsolateLocalPlayerCharacter",
-					"IsolatePlayers",
-					"IsolateStarterPlayer",
-					"NilInstances",
-				}
-			do
-				if CustomOptions_valid[key] == nil then
-					OPTIONS[key] = false
-				end
-			end
-		end
-
-		local filetype = IsModel and ".rbxmx" or ".rbxlx"
-
-		if FilePath then
-			placename = FilePath
-		elseif IsModel then
-			placename =
-				sanitizeFileName("model " .. PlaceName .. " " .. (ToSaveInstance or tmp[1] or game):GetFullName())
-		else
-			placename = sanitizeFileName("place " .. PlaceName)
-		end
-
-		if OPTIONS.AvoidFileOverwrite and isfile then
-			local counter = 1
-			local temp = placename
-
-			while isfile(temp .. filetype) do
-				counter += 1
-				temp = placename .. "(" .. counter .. ")"
-			end
-
-			placename = temp .. filetype
-		else
-			placename = placename .. filetype
-		end
-
-		if GLOBAL_ENV[placename] then
-			warn("[SaveInstance] Already saving to " .. placename)
-			GLOBAL_ENV.USSI = nil
-			-- warn("UniversalSynSaveInstance is already saving to this file")
-			return
-		end
-
-		GLOBAL_ENV[placename] = true
-		GLOBAL_ENV.USSI = nil
-
-		if mode ~= "scripts" then
-			IgnorePropertiesOfNotScriptsOnScriptsMode = nil
-		end
-
-		local TempRoot = ToSaveInstance or game
-
-		if mode == "full" then
-			if not ToSaveInstance then
-				local Children = TempRoot:GetChildren()
-				if 0 < #Children then
-					local tmp_dict = ArrayToDict(tmp)
-					for _, child in Children do
-						if not tmp_dict[child] then
-							table.insert(tmp, child)
-						end
-					end
-				end
-			end
-		elseif mode == "optimized" or type(mode) == "table" then -- ! Incompatible with .rbxmx (Model file) mode
-			-- if IsolatePlayers then
-			-- 	table.insert(_list_0, "Players")
-			-- end
-			local tmp_dict = ArrayToDict(tmp)
-			local ServicesToSave
-			if mode == "optimized" then
-				ServicesToSave = {
-					"Workspace",
-					"Players",
-					"Lighting",
-					"MaterialService",
-					"ReplicatedFirst",
-					"ReplicatedStorage",
-
-					"ServerScriptService", -- LoadStringEnabled property (doesn't replicate); Just in case
-					"ServerStorage", -- Just in case
-
-					"StarterGui",
-					"StarterPack",
-					"StarterPlayer",
-					"Teams",
-					"SoundService",
-					"Chat",
-					"TextChatService",
-
-					"LocalizationService", -- For LocalizationTables
-					-- "InsertService",
-					"JointsService",
-
-					-- "TestService",
-					-- "VoiceChatService",
-				}
-			else
-				ServicesToSave = mode
-			end	
-			for _, serviceName in ServicesToSave do
-				local _service = game:FindService(serviceName)
-				if _service and not tmp_dict[_service] then
-					table.insert(tmp, _service)
-				end
-			end
-		elseif mode == "scripts" then
-			-- TODO: Only save paths that lead to scripts (nothing else)
-			-- Currently saves paths along with children of each tree
-			local unique = {}
-			for _, instance in TempRoot:GetDescendants() do
-				if isLuaSourceContainer(instance) then
-					local Parent = instance.Parent
-					while Parent and Parent ~= TempRoot do
-						instance = instance.Parent
-						Parent = instance.Parent
-					end
-					if Parent then
-						unique[instance] = true
-					end
-				end
-			end
-			for instance in unique do
-				table.insert(tmp, instance)
-			end
-		end
-
-		ToSaveList = tmp
-
-		if ToSaveInstance then
-			table.insert(ToSaveList, 1, ToSaveInstance)
-		end
-	end
-
-	local IsolateLocalPlayer = OPTIONS.IsolateLocalPlayer
-	local IsolateLocalPlayerCharacter = OPTIONS.IsolateLocalPlayerCharacter
-	local IsolatePlayers = OPTIONS.IsolatePlayers
-	local IsolateStarterPlayer = OPTIONS.IsolateStarterPlayer
-	local NilInstances = OPTIONS.NilInstances
-
-	if NilInstances and enablenilinstances then -- ? Solara fix
-		enablenilinstances()
-	end
-	local function get_size_format()
-		local Size
-
-		-- local totalsize = #totalstr
-
-		for i, unit in
-			{
-				"B",
-				"KB",
-				"MB",
-				"GB",
-				"TB",
-			}
-		do
-			if totalsize < 0x400 ^ i then
-				Size = math.floor(totalsize / (0x400 ^ (i - 1)) * 10) / 10 .. " " .. unit
-				break
-			end
-		end
-
-		return Size
-	end
-
-	local RunService = service.RunService
-	local function wait_for_render()
-		RunService.RenderStepped:Wait()
-	end
-
-	local Loading
-	local function run_with_loading(text, keepStatus, waitForRender, taskFunction, ...)
-		local previousStatus
-
-		if StatusText then
-			if keepStatus then
-				previousStatus = StatusText.Text
-			end
-			Loading = task.spawn(function()
-				local spinner_count = 0
-				local chars = { "|", "/", "—", "\\" }
-				local chars_size = #chars
-
-				local function getLoadingText()
-					spinner_count += 1
-
-					if chars_size < spinner_count then
-						spinner_count = 1
-					end
-
-					return chars[spinner_count]
-				end
-
-				text ..= " "
-
-				while true do
-					StatusText.Text = text .. getLoadingText()
-					task.wait(0.25)
-				end
-			end)
-			if waitForRender then
-				wait_for_render()
-			end
-		end
-
-		local result = { taskFunction(...) }
-
-		if Loading then
-			task.cancel(Loading)
-			Loading = nil
-			if previousStatus then
-				StatusText.Text = previousStatus
-			end
-		end
-
-		return unpack(result)
-	end
-
-	local function construct_TimeoutHandler(timeout, f, timeout_ret)
-		return timeout < 0 and function(script)
-			return pcall(f, script)
-		end or function(script) -- TODO Ideally use ... (vararg) instead of `script` in case this is reused for something other than `decompile` & `getscriptbytecode`
-			if f == getscriptbytecode then
-				if Crashlog then Crashlog("  Getting bytecode for "..script:GetFullName()) end
-			end
-			local thread = coroutine.running()
-			local finished, waiting, okResult, valueResult = false, false, nil, nil
-			local timeoutThread
-
-			task.spawn(function()
-				local ok, result = pcall(f, script)
-				if finished then
-					return -- already timed out
-				end
-				finished = true
-				okResult, valueResult = ok, result
-				if waiting then
-					if timeoutThread then
-						task.cancel(timeoutThread)
-					end
-					task.spawn(thread, ok, result)
-				end
-			end)
-
-			-- finished without yielding (the usual case): return right away instead of waiting a frame per script
-			if finished then
-				return okResult, valueResult
-			end
-
-			waiting = true
-			timeoutThread = task.delay(timeout, function()
-				if finished then
-					return
-				end
-				finished = true
-				task.spawn(thread, nil, timeout_ret)
-			end)
-
-			return coroutine.yield()
-		end
-	end
-
-	local getbytecode
-	if getscriptbytecode then
-		getbytecode = construct_TimeoutHandler(3, getscriptbytecode) -- ? Solara fix
-	end
-
-	local SaveBytecode
-	if OPTIONS.SaveBytecode then
-		OPTIONS.SaveBytecodeIfDecompilerFails = false
-	end
-	if OPTIONS.SaveCompilationErrors and getscriptbytecode then
-		CompilationError = function(script)
-			local s, bytecode = getbytecode(script)
-
-			if s and bytecode and bytecode ~= "" then
-				if string.byte(bytecode, 1, 1) == 0 then -- in scripts that failed to compile, byte 1, the version header (which is 6 is all other cases) is replaced with a null byte. Look a konstant source code for proof.
-					return("-- The script has a compilation error:\n-- "..string.sub(bytecode, 2)) -- the formatted string for a compilation error. String.sub is to cut off the heading byte.
-				end
-			end		
-		end	
-	end
-	
-	if (OPTIONS.SaveBytecode or OPTIONS.SaveBytecodeIfDecompilerFails) and getscriptbytecode then
-		SaveBytecode = function(script)
-			local s, bytecode = getbytecode(script)
-
-			if s and bytecode and bytecode ~= "" then
-				return "-- Bytecode (Base64):\n-- " .. base64encode(bytecode) .. "\n\n"
-			end
-		end
-	end
-	if getscriptbytecode then
-		if (decompile == nil and OPTIONS.decomptype == "") or OPTIONS.decomptype == "custom" then
-			if __DEBUG_MODE then __DEBUG_MODE("Attempting to load Konstant Decompiler. If there is an error/crash after this, set the option decomptype to any string other than custom") end
-			local url = "https://raw.githubusercontent.com/Devraj2010isme/BetterSaveinstance/refs/heads/main/Dependencies/Konstant%20V2.1.luau"
-			local konstant = loadstring(game:HttpGet(url, true))()
-			GLOBAL_ENV.decompile = konstant.decompile
-			if __DEBUG_MODE then __DEBUG_MODE("Konstant Decompiler loaded") end
-		end
-	end
-	do
-		local Decompiler = decompile
-
-		if OPTIONS.noscripts then
-			ldecompile = function(script)
-				local output = "-- Decompiling is disabled"
-					if OPTIONS.SaveBytecodeIfDecompilerFails and SaveBytecode then
-						local bc = SaveBytecode(script)
-						if bc then
-							output = bc..output
-						end
-					end
-				return output
-			end
-		elseif Decompiler then
-			local decomp = construct_TimeoutHandler(Timeout, Decompiler, "Decompiler timed out")
-
-			ldecompile = function(script)
-				if Crashlog then Crashlog("  Decompiling "..script:GetFullName()) end
-				-- local name = scr.ClassName .. scr.Name
-				local bytecode
-				if ScriptCache then
-					local s
-					s, bytecode = getbytecode(script)
-					local cached
-
-					if s then
-						if not bytecode or bytecode == "" then
-							if Crashlog then Crashlog("  Script "..script:GetFullName().." is empty") end
-							return "-- The Script is Empty"
-						end
-						cached = ldeccache[bytecode]
-					else
-						bytecode = nil
-					end
-
-					if cached then
-						if __DEBUG_MODE then
-							__DEBUG_MODE("Found in Cache", script:GetFullName())
-						end
-						return cached
-					end
-				else
-					if DecompileJobless then
-						return "-- Not found in already decompiled ScriptCache"
-					end
-
-					task.wait() -- TODO Maybe remove?
-				end
-
-				local ok, result = run_with_loading("Decompiling " .. script.Name, true, nil, decomp, script)
-				if not result then
-					ok, result = false, "Empty Output"
-				end
-
-				local output
-				if ok then
-					result = string.gsub(result, "\0", "\\0") -- ? Some decompilers sadly output \0 which prevents files from opening
-					output = result
-				else
-					output = "--[[ Failed to decompile. Reason:\n" .. (result or "") .. "\n]]"
-				end
-
-				if ScriptCache and bytecode then -- TODO there might(?) be an edgecase where it manages to decompile (built-in) even though getscriptbytecode failed, and the output won't get cached
-					ldeccache[bytecode] = output -- ? Should we cache even if it timed out?
-					if __DEBUG_MODE then
-						__DEBUG_MODE("Cached", script:GetFullName())
-					end
-				end
-				if Crashlog then Crashlog("  Successfully decompiled "..script:GetFullName()) end
-				return output
-			end
-		else
-			ldecompile = function(script)
-				local output = "-- Your Executor does NOT have a Decompiler"
-					if OPTIONS.SaveBytecodeIfDecompilerFails and SaveBytecode then
-						local bc = SaveBytecode(script)
-						if bc then
-							output = bc..output
-						end
-					end
-				return output
-			end
-		end
-	end
-
-	local function GetLocalPlayer()
-		return service.Players.LocalPlayer
-			or service.Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-			or service.Players.LocalPlayer
-	end
-
-	local function filterLinkedSource(str)
-		local o, r = pcall(service.HttpService.JSONDecode, service.HttpService, str)
-		if o and r.errors then
-			return
-		end
-		return true
-	end
-
-	local function replaceClassName(instance, InstanceName, ClassName)
-		local InstanceOverride
-		if InstanceName ~= ClassName then -- TODO Compare against default instance instead (TouchTransmitter is called TouchInterest by default)
-			InstanceOverride = InstancesOverrides[instance]
-			if not InstanceOverride then
-				InstanceOverride = { Properties = { Name = "[" .. ClassName .. "] " .. InstanceName } }
-				InstancesOverrides[instance] = InstanceOverride
-			end
-		end
-		return InstanceOverride
-	end
-
-	local function filterPropVal(result, propertyName, category) -- ? raw == nil thanks to SerializedDefaultAttributes; "can't get value" - due to WriteOnly tag;  "Invalid value for enum " - "StreamingPauseMode" (old games probably) Roexec
-		return result == nil
-			or result == "can't get value"
-			or type(result) == "string"
-				and (category == "Enum" or string_find(result, "Unable to get property " .. propertyName))
-	end
-
-	local __BREAK = string.gsub("__BREAK" .. service.HttpService:GenerateGUID(false), "[^%w_]+", "")
-	
-	local function ReadProperty(instance, property, propertyName, special, category, optional)
-		local raw = __BREAK
-
-		local InstanceOverride = InstancesOverrides[instance]
-		if InstanceOverride then
-			local PropertiesOverride = InstanceOverride.Properties
-			if PropertiesOverride then
-				local PropertyOverride = PropertiesOverride[propertyName]
-				if PropertyOverride ~= nil then
-					return PropertyOverride
-				end
-			end
-		end
-
-		local CanRead = property.CanRead
-
-		if CanRead == false then -- * Skips because we've checked this property before
-			return __BREAK
-		end
-
-		if special then
-			if gethiddenproperty then
-				if EXECUTOR_NAME == "Nihon" and not ArrayToDict({"BinaryString", "SharedString"})[property.ValueType] then
-					property.CanRead = false
-					return __BREAK
-				end
-				if IgnoreSpecialStrings and property.ValueType == "string" then
-					property.CanRead = false
-					return __BREAK
-				end
-				if IgnoreSpecialClassProperties and property.Category == "Class" then
-					property.CanRead = false
-					return __BREAK
-				end
-				local ok, result = pcall(gethiddenproperty, instance, propertyName)
-
-				if ok then
-					raw = result
-				end
-
-				if filterPropVal(raw, propertyName, category) then
-					-- * Skip next time we encounter this too perhaps (unless there's a chance for it to be readable on other instance, somehow)
-
-					if result ~= nil or not optional then
-						if __DEBUG_MODE then
-							__DEBUG_MODE("Filtered", propertyName)
-						end
-						-- Property.Special = false
-						property.CanRead = false
-					end
-
-					return __BREAK -- ? We skip it because even if we use "" it will just reset to default in most cases, unless it's a string tag for example (same as not being defined)
-				end
-			end
-		else
-			local directOk, directResult
-			if CanRead then
-				directOk, directResult = pcall(index, instance, propertyName) -- * New properties (e.g. IconTint) can be listed as readable but still throw
-			end
-			if directOk then
-				raw = directResult
-			else -- Assuming CanRead == nil (untested), or the direct read above failed
-				local ok, result = pcall(index, instance, propertyName)
-
-				if ok then
-					raw = result
-				elseif gethiddenproperty then -- ! Be careful with this 'and gethiddenproperty' logic
-					if EXECUTOR_NAME == "Nihon" and not ArrayToDict({"BinaryString", "SharedString"})[property.ValueType] then
-						property.CanRead = false
-						return __BREAK
-					end
-					if IgnoreSpecialStrings and property.ValueType == "string" then
-						property.CanRead = false
-						return __BREAK
-					end
-					if IgnoreSpecialClassProperties and property.Category == "Class" then
-						property.CanRead = false
-						return __BREAK
-					end
-					ok, result = pcall(gethiddenproperty, instance, propertyName)
-
-					if ok then
-						raw = result
-
-						property.Special = true
-					end
-				end
-
-				property.CanRead = ok
-
-				if not ok or filterPropVal(raw, propertyName, category) then
-					return __BREAK
-				end
-			end
-		end
-
-		return raw
-	end
-	
-	local function ReadPropertyFull(instance, Property, PropertyName, Special, Category, Optional)
-		if Crashlog then Crashlog("  Reading property "..PropertyName) end
-		
-		local raw = ReadProperty(instance, Property, PropertyName, Special, Category, Optional)
-
-		if raw == __BREAK then -- ! Assuming __BREAK is always returned when there's a failure to read a property
-			local GHPFFailed, Fallback = Property.GHPFFailed, Property.Fallback
-			if (GHPFFailed or not gethiddenproperty_fallback) and not Fallback then
-				if Crashlog then Crashlog("    Failed to read property "..PropertyName) end
-				return __BREAK
-			end
-
-			if gethiddenproperty_fallback and not GHPFFailed then
-				if Crashlog then Crashlog("    Failed to read property "..PropertyName.." trying UGCValidationService fallback") end
-				local ok, result = pcall(gethiddenproperty_fallback, instance, PropertyName) -- * This helps in reading: Vector3int16, OptionalCoordinateFrame DataTypes. It also acts as an almost entire fallback for gethiddenproperty in case it is missing
-				if result == nil and not Optional then
-					ok = nil
-				end
-
-				if ok then
-					raw = result
-				else
-					GHPFFailed = true
-					Property.GHPFFailed = GHPFFailed
-					if not Fallback then
-						if Crashlog then Crashlog("    Failed to read property "..PropertyName) end
-						return __BREAK
-					end
-				end
-			end
-
-			if (GHPFFailed or not gethiddenproperty_fallback) and Fallback then
-				if Crashlog then Crashlog("    Failed to read property "..PropertyName.." trying fallback") end
-				local ok, result = pcall(Fallback, instance)
-
-				if ok then
-					raw = result
-				else
-					Property.Fallback = nil -- Low level execs might fail due to lack of some Capabilities
-					if __DEBUG_MODE then
-						__DEBUG_MODE("Fix Failed", PropertyName, result)
-					end
-					return __BREAK
-				end
-			end
-		end
-
-		if Crashlog then Crashlog("    Property "..PropertyName.." read successfully") end
-		return raw
-	end
-
-	local function ReturnItem(className, instance)
-		return '<Item class="' .. className .. '" referent="' .. GetRef(instance) .. '"><Properties>' -- TODO: Ideally this shouldn't return <Properties> as well as the line below to close it IF  IgnorePropertiesOfNotScriptsOnScriptsMode is Enabled OR If all properties are default (reduces file size by at least 1.4%)
-	end
-
-	local function ReturnProperty(tag, propertyName, value)
-		return "<" .. tag .. ' name="' .. propertyName .. '">' .. value .. "</" .. tag .. ">"
-	end
-
-	local function ReturnValueAndTag(raw, valueType, descriptor)
-		local value, tag = (descriptor or XML_Descriptors[valueType])(raw)
-
-		return value, tag or valueType
-	end
-	
-	local function ReturnAttributeValue(Property, raw)
-		local ValueType, Category = Property.ValueType, Property.Category
-		if raw == nil then
-			return
-		end
-		if Category == "Enum" then
-			ValueType = "Enum"
-		elseif Category == "Class" then
-			if Anonymous then
-				raw = raw:GetFullName()
-				ValueType = "string"
-			else
-				return raw:GetFullName() -- There is probally a better way to save class properties within attributes
-			end	
-		end
-		
-		if Anonymous then
-			local LocalPlayer = service.Players.LocalPlayer
-			if LocalPlayer then
-				if ValueType == "string" then
-					return gsubCaseInsensitive(
-							string.gsub(raw, LocalPlayer.UserId, Anonymous.UserId),
-							LocalPlayer.Name,
-							Anonymous.Name
-						)
-				elseif ArrayToDict({"int", "int64", "double", "float"})[ValueType] then
-					if raw == LocalPlayer.UserId then 
-						return Anonymous.UserId
-					end	
-				end
-			end
-		end
-		
-		-- Types not added: CSGPropertyData, Color3uint8, Content, FacsReplicationData, QDir (should never be used), QFont, (should never be used) ReplicationPV, SecurityCapabilities (should never be used)
-		if ArrayToDict({"string", "bool", "UDim", "UDim2", "BrickColor", "Color3", "Vector2", "Vector3", "CFrame", "NumberSequence", "ColorSequence", "NumberRange", "Rect", "Font", "SystemAddress", "Enum", "int", "int64", "double", "float", "BinaryString", "SharedString", "ContentId", "OptionalCoordinateFrame", "UniqueId", "NetAssetRef"})[ValueType] then
-			return(raw)	
-		elseif ArrayToDict({"PhysicalProperties", "TweenInfo", "Faces", "Region3int16", "Ray", "Path2DControlPoint", "Axes"})[ValueType] then
-			return(tostring(raw))
-		elseif ValueType == "DateTime" then
-			return(raw.UnixTimestampMillis) -- Milliseconds since January 1st, 1970 at 00:00 UTC
-		elseif ValueType == "Vector3int16" then
-			return(Vector3.new(raw.X, raw.Y, raw.Z))
-		elseif ValueType == "ProtectedString" then
-			return -- All the properties with the ProtectedString valuetype are source related, and thus useless
-		else
-			--if __DEBUG_MODE then
-				warn("No type support for "..ValueType.." for SaveAsAttributes") -- * We print this anyway because very important
-			--end
-		end
-		
-	end
-	
-	local function InheritsFix(fixes, className, instance)
-		local Fix = fixes[className]
-		if Fix then
-			return Fix
-		elseif Fix == nil then
-			for class_name, fix in fixes do
-				if instance:IsA(class_name) then
-					return fix
-				end
-			end
-		end
-	end
-
-	local function GetInheritedProps(className, useNotSaveableProperties, classesToStopBefore)
-		local prop_list = {}
-		local layer = ClassList[className]
-		while layer do
-			local layer_props
-			if useNotSaveableProperties then
-				layer_props = layer.NotSaveableProperties
-			else
-				layer_props = layer.Properties
-			end
-			table.move(layer_props, 1, #layer_props, #prop_list + 1, prop_list)
-
-			-- for _, prop in layer.Properties do
-			-- 	prop_list[prop_count] = prop -- ? table.clone is needed for case where .Default is modified
-			-- 	prop_count += 1
-			-- end
-			local SuperClass = layer.Superclass
-			layer = ClassList[SuperClass]
-			if classesToStopBefore then
-				if ArrayToDict(classesToStopBefore)[SuperClass] then
-					layer = nil
-				end
-			end
-		end
-		return prop_list
-	end
-
-	local CHUNK_LIMIT = 200 * 1024 * 1024 -- string length overflow prevention
-	local function save_cache(final)
-		local savestr = table.concat(savebuffer)
-		currentstr ..= savestr -- TODO: Causes "not enough memory" error on some exec
-
-		-- writefile(placename, totalstr)
-		-- appendfile(placename, savestr) -- * supposedly causes uneven amount of Tags (e.g. <Item> must be closed with </Item> but sometimes there's more of one than the other). While being under load, the function produces unexpected output?
-		local savestr_len = #savestr
-		totalsize += savestr_len
-		currentsize += savestr_len
-
-		table.clear(savebuffer)
-		savebuffer_size = 1
-
-		if CHUNK_LIMIT < currentsize or final then
-			table.insert(chunks, { size = currentsize, str = currentstr })
-			currentstr, currentsize = "", 0
-		end
-
-		if StatusText then
-			StatusText.Text = "Saving.. Size: " .. get_size_format()
-		end
-		-- ? Needed for at least 1fps (status text)
-		-- task.wait()
-		wait_for_render()
-	end
-
-	local function save_specific(className, properties)
-		local Ref = Instance.new(className) -- ! Assuming anything passed here is Creatable
-		local Item = ReturnItem(Ref.ClassName, Ref)
-
-		for propertyName, val in properties do
-			local whitelisted, value, tag
-
-			-- TODO: Improve all sort of overrides & exceptions in the code (code below is awful)
-			if "Source" == propertyName then
-				tag = "ProtectedString"
-				value = XML_Descriptors.__PROTECTEDSTRING(val)
-				whitelisted = true
-			elseif "Name" == propertyName then
-				whitelisted = true
-				value, tag = ReturnValueAndTag(val, "string") -- * Doubt ValueType will change
-			end
-
-			if whitelisted then
-				Item ..= ReturnProperty(tag, propertyName, value)
-			end
-		end
-		Item ..= "</Properties>"
-		return Item
-	end
-	
-	local function SaveAttributes(instance, useNotSaveableProperties, Prefix, InstanceToSet, classesToStopBefore)
-		if instance:GetAttribute(__BREAK) then
-			instance:SetAttribute(__BREAK, nil)
-			return
-		end
-		
-		if not InstanceToSet then
-			InstanceToSet = instance
-		end	
-		
-		local ClassName = instance.ClassName
-		local TableToUse
-		if useNotSaveableProperties then 
-			TableToUse = notsaveable_inherited_properties
-		else
-			TableToUse = notcreatablefixes_inherited_properties
-		end
-		local proplist = TableToUse[ClassName]
-		if not proplist then
-			proplist = GetInheritedProps(ClassName, useNotSaveableProperties, classesToStopBefore)
-			TableToUse[ClassName] = proplist
-		end
-		for _, Property in proplist do
-			local PropertyName = Property.Name
-			if IgnoreProperties[PropertyName] or ArrayToDict({"PrivateServerOwnerId", "PrivateServerId", "VIPServerId", "VIPServerOwnerId", "Attributes", "AttributesReplicate"})[PropertyName] then -- The private server ones cannot be read on the client and produce warnings when read, the attributes properties contain data from SaveAsAttributes.
-				continue
-			end
-
-			if IgnoreSharedStrings and Property.ValueType == "SharedString" then -- ? More info in Options
-				continue
-			end
-
-			local Special, Category, Optional = Property.Special, Property.Category, Property.Optional
-
-			local raw = ReadPropertyFull(instance, Property, PropertyName, Special, Category, Optional)
-						
-			if raw == __BREAK then
-				continue
-			end
-					
-			local value = ReturnAttributeValue(Property, raw)
-			if value ~= nil then
-				local ok, errorm = pcall(function()
-					InstanceToSet:SetAttribute(Prefix .. string.gsub(PropertyName, "[^%w_]+", ""), value) -- Attribute name has the prefix __NotSaveable_ or (insert other prefix)_  then the property name with all non alphanumeric characters removed besides underscores
-				end)
-				if not ok and __DEBUG_MODE then
-					__DEBUG_MODE("Failed to set property "..PropertyName.." for SaveAsAttributes. Error Message: "..errorm)
-				end
-			end
-		end
-	end
-	local function save_hierarchy(hierarchy)
-		for _, instance in hierarchy do
-			local InstanceOverride, ClassTagOverride, ClassNameOverride
-
-			if not InstanceOverride then
-				InstanceOverride = InstancesOverrides[instance]
-				if InstanceOverride then
-					ClassTagOverride = InstanceOverride.__ClassName
-				end
-			end
-			local ClassName = instance.ClassName
-
-			local InstanceName = instance.Name
-			local SkipEntirely
-
-			if not ClassTagOverride then -- ! Assuming anything that has __ClassName comes from save_extra
-				if IgnoreNotArchivable and not instance.Archivable then
-					continue
-				end
-
-				SkipEntirely = IgnoreList[instance]
-				if SkipEntirely then
-					continue
-				end
-
-				do
-					local OnIgnoredList = IgnoreList[ClassName]
-					if OnIgnoredList and (OnIgnoredList == true or OnIgnoredList[InstanceName]) then
-						continue
-					end
-				end
-
-				if not DecompileIgnoring then
-					DecompileIgnoring = DecompileIgnore[instance]
-
-					if DecompileIgnoring == nil then
-						local DecompileIgnored = DecompileIgnore[ClassName]
-						if DecompileIgnored then
-							DecompileIgnoring = DecompileIgnored == true or DecompileIgnored[InstanceName]
-						end
-					end
-
-					if DecompileIgnoring then
-						DecompileIgnoring = instance
-					elseif DecompileIgnoring == false then
-						DecompileIgnoring = 1 -- Ignore one instance
-					end
-				end
-
-				do
-					local Fix = NotCreatableFixes[ClassName]
-
-					if Fix then
-						if SaveNotCreatable then
-						if SavePropsAsAttributesForNotCreatableFixes then
-							local classesToStopBefore = {Fix, "Instance"}
-							SaveAttributes(instance, false, "__NotCreatableFix_", nil, classesToStopBefore)
-						end
-							ClassName, InstanceOverride = Fix, replaceClassName(instance, InstanceName, ClassName)
-						else
-							continue -- They won't show up in Studio anyway (Enable SaveNotCreatable if you wish to bypass this)
-						end
-					else -- ! Assuming nothing that is a PartOperation or inherits from it is in NotCreatableFixes
-						if TreatUnionsAsParts and instance:IsA("PartOperation") then
-							ClassName, InstanceOverride = "Part", replaceClassName(instance, InstanceName, ClassName)
-							ClassNameOverride = "BasePart" -- * Mutual Superclass for PartOperation and Part; For properties only
-						elseif not ClassList[ClassName] then -- ? API Dump is outdated then
-							if __DEBUG_MODE then
-								__DEBUG_MODE("Class not Found", ClassName)
-							end
-
-							ClassTagOverride = ClassName -- ? To at least retain .ClassName unlike the rest of the class-specific properties
-							ClassName = "Folder" -- ? replaceClassName is not needed because of the ClassTagOverride
-						end
-					end
-				end
-			end
-			
-			if Crashlog then Crashlog("Saving Instance "..instance:GetFullName().." Class "..ClassName) end
-			if SaveAsAttributes then
-				SaveAttributes(instance, true, "__NotSaveable_")
-			end
-			
-			-- ? The reason we only save .Name (and few other props in save_specific) is because
-			-- ? we can be sure this is a custom container (ex. NilInstancesFixes)
-			-- ? However, in case of NotCreatableFixes, the Instance might have Tags, Attributes etc. that can potentially be saved (even though it's a Folder)
-			if InstanceOverride and InstanceOverride.__SaveSpecific then
-				savebuffer[savebuffer_size] = save_specific(ClassName, InstanceOverride.Properties) -- ! Assuming anything that has __SaveSpecific will have .Properties
-				savebuffer_size += 1
-			else
-				-- local Properties =
-				savebuffer[savebuffer_size] = ReturnItem(ClassTagOverride or ClassName, instance) -- TODO: Ideally this shouldn't return <Properties> as well as the line below to close it IF  IgnorePropertiesOfNotScriptsOnScriptsMode is ENABLED
-				savebuffer_size += 1
-				if not (IgnorePropertiesOfNotScriptsOnScriptsMode and not isLuaSourceContainer(instance)) then
-					local default_instance, new_def_inst
-
-					if IgnoreDefaultProperties then
-						default_instance = default_instances[ClassName]
-						if not default_instance then
-							local Class = ClassList[ClassName]
-							if not Class.NotCreatable then -- __api_dump_class_not_creatable__ also indicates this
-								-- ! NotCreatableFixes are exceptions to the check above meaning if we don't keep the NotCreatableFixes updated then Instance.new below might start erroring in the future potentially; HOWEVER IsPropertyModified solves this issue and no updates are really needed as NotCreatableFixes is up-to-date as of VERSION-HERE (which is when IPM gets enabled)
-								local ok, result = pcall(Instance.new, ClassName) -- ! pcall is needed for level 3 execs (for example TestService); EXCEPTION NOTED ABOVE (irrelevant)
-
-								if ok then
-									new_def_inst = result
-									default_instance = {}
-
-									default_instances[ClassName] = default_instance
-								else
-									Class.NotCreatable = true
-									if __DEBUG_MODE then
-										__DEBUG_MODE("Failed to create default Instance", ClassName, result)
-									end
-								end	
-							elseif __DEBUG_MODE then
-								__DEBUG_MODE("Unable to create default Instance (NotCreatable)", ClassName)
-							end
-						end
-					end
-					local proplist
-					do
-						local class = ClassNameOverride or ClassName
-						proplist = inherited_properties[class]
-						if not proplist then
-							proplist = GetInheritedProps(class)
-							inherited_properties[class] = proplist
-						end
-					end
-					for _, Property in proplist do
-						local PropertyName = Property.Name
-
-						if IgnoreProperties[PropertyName] then
-							continue
-						end
-
-						local ValueType = Property.ValueType
-
-						if IgnoreSharedStrings and ValueType == "SharedString" then -- ? More info in Options
-							continue
-						end
-
-						local Special, Category, Optional = Property.Special, Property.Category, Property.Optional
-
-						local raw = ReadPropertyFull(instance, Property, PropertyName, Special, Category, Optional)
-						
-						if raw == __BREAK then
-							continue
-						end
-
-						if SharedStringOverwrite and ValueType == "BinaryString" then -- TODO: Convert this to table if more types are added
-							ValueType = "SharedString"
-						end
-
-						-- Special = Property.Special -- ? Read TODO below (must be updated if it's used frequently afterwards)
-
-						if
-							default_instance
-							and Property.CanRead ~= false
-							and not Property.Special -- TODO: .Special is checked more than once (because it might be updated during ReadProperty)
-							and not (PropertyName == "Source" and isLuaSourceContainer(instance))
-						then -- ? Could be not just "Source" in the future
-							if new_def_inst then
-								default_instance[PropertyName] = index(new_def_inst, PropertyName)
-							end
-							if default_instance[PropertyName] == raw then
-								continue
-							end
-						end
-
-						-- Serialization start
-
-						local tag, value
-						if Category == "Class" then
-							tag = "Ref"
-							if raw then
-								if SaveNotCreatableWillBeEnabled then
-									local Fix = NotCreatableFixes[raw.ClassName]
-									if
-										Fix
-										and (
-											PropertyName == "PlayerToHideFrom"
-											or ValueType ~= "Instance" and ValueType ~= Fix
-										)
-									then
-										-- * To avoid errors
-										continue
-									end
-								end
-
-								value = GetRef(raw)
-							else
-								value = "null"
-							end
-						elseif Category == "Enum" then -- ! We do this order (Enums before Descriptors) specifically because Font Enum might get a Font Descriptor despite having Enum Category, unlike Font DataType which that Descriptor is meant for
-							value, tag = XML_Descriptors.EnumItem(raw)
-						else
-							local Descriptor = XML_Descriptors[ValueType]
-
-							if Descriptor then
-								value, tag = ReturnValueAndTag(raw, ValueType, Descriptor)
-							elseif "ProtectedString" == ValueType then -- TODO: Try fitting this inside Descriptors
-								tag = ValueType
-
-								if PropertyName == "Source" then
-									if DecompileIgnoring then -- ? Should this really prevent extraction of the original source if present ?
-										if DecompileIgnoring == 1 then
-											DecompileIgnoring = nil
-										end
-										value = "-- Ignored"
-									else
-										local should_decompile = true
-										local LinkedSource
-										local LinkedSource_Url = instance.LinkedSource -- ! Assuming every Class that has ProtectedString Source property also has a LinkedSource property
-										local hasLinkedSource = LinkedSource_Url ~= ""
-										local LinkedSource_type
-										if hasLinkedSource then
-											local Path = instance:GetFullName()
-											if RecoveredScripts then
-												table.insert(RecoveredScripts, Path)
-											end
-
-											LinkedSource = string.match(LinkedSource_Url, "%w+$") -- TODO: No sure if this pattern matches all possible cases. Example is: 'rbxassetid://0&hash=cd73dd2fe5e5013137231c227da3167e'
-											if LinkedSource then
-												if ScriptCache then
-													local cached = ldeccache[LinkedSource]
-
-													if cached then
-														value = cached
-														should_decompile = nil
-													end
-												end
-												if should_decompile then
-													if DecompileJobless then
-														value = "-- Not found in LinkedSource ScriptCache"
-														should_decompile = nil
-													end
-
-													LinkedSource_type = string.find(LinkedSource, "%a") and "hash"
-														or "id"
-
-													local asset = LinkedSource_type .. "=" .. LinkedSource
-
-													local ok, source = pcall(function()
-														-- Credits @halffalse
-														return game:HttpGet(
-															"https://assetdelivery.roproxy.com/v1/asset/?" .. asset
-														)
-													end)
-
-													if ok and filterLinkedSource(source) then
-														if ScriptCache then
-															ldeccache[LinkedSource] = source
-														end
-
-														value = source
-
-														should_decompile = nil
-													end
-												end
-											else --if __DEBUG_MODE then -- * We print this anyway because very important
-												warn(
-													"FAILED TO EXTRACT ORIGINAL SCRIPT SOURCE (OPEN A GITHUB ISSUE): ",
-													instance:GetFullName(),
-													LinkedSource_Url
-												)
-											end
-										end
-
-										if should_decompile then
-											local isLocalScript = instance:IsA("LocalScript")
-											if
-												isLocalScript and instance.RunContext == Enum.RunContext.Server
-												or not isLocalScript
-													and instance:IsA("Script")
-													and instance.RunContext ~= Enum.RunContext.Client
-											then
-												value = "-- [FilteringEnabled] Server Scripts are IMPOSSIBLE to save" -- TODO: Could be not just server scripts in the future
-											else
-												local IsCompilationError = false
-												if CompilationError then
-													local CompilationMessage = CompilationError(instance)
-													if CompilationMessage then
-														value = CompilationMessage
-														IsCompilationError = true
-													else
-														value = ldecompile(instance)
-													end	
-												else
-													value = ldecompile(instance)
-												end
-												
-												local DecompilerFailedMessages = {"Failed to decompile", "Something went wrong when decompiling", "Decompilation failed", "Update the decompiling script", "Check decompiling options for errors", "Failed to generate AST"} -- Some from Konstant, Oracle and USSI. If you have anymore decompiler errors please submit them.
-												if OPTIONS.SaveBytecodeIfDecompilerFails and SaveBytecode and not IsCompilationError then
-													for _, v in DecompilerFailedMessages do
-														if string.find(value, v, 1, true) then
-															local bc = SaveBytecode(instance)
-															if bc then
-																value = bc..value
-															end
-															break
-														end
-													end
-												end
-												if OPTIONS.SaveBytecode and SaveBytecode and not IsCompilationError then
-													local output = SaveBytecode(instance)
-													if output then
-														value = output .. value
-													end
-												end
-											end
-										end
-
-										value = "-- Saved by UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw\n\n"
-											.. (hasLinkedSource and "-- Original Source: https://assetdelivery.roblox.com/v1/asset/?" .. (LinkedSource_type or "id") .. "=" .. (LinkedSource or LinkedSource_Url) .. "\n\n" or "")
-											.. value
-									end
-								end
-								value = XML_Descriptors.__PROTECTEDSTRING(value)
-							else
-								--OptionalCoordinateFrame and so on, we make it dynamic
-
-								if Optional then
-									Descriptor = XML_Descriptors[Optional]
-
-									if Descriptor then
-										if raw == nil then
-											-- * It can be empty, because it's optional
-											-- ? Though why even save it if it's empty considering it's optional
-											continue
-										-- value, tag = "", ValueType
-										else
-											value, tag = ReturnValueAndTag(raw, ValueType, Descriptor)
-										end
-									end
-								end
-							end
-						end
-
-						if tag then
-							savebuffer[savebuffer_size] = ReturnProperty(tag, PropertyName, value)
-							savebuffer_size += 1
-						else --if __DEBUG_MODE then -- * We print this anyway because very important
-							warn("UNSUPPORTED TYPE (OPEN A GITHUB ISSUE): ", ValueType, ClassName, PropertyName)
-						end
-					end
-				end
-				savebuffer[savebuffer_size] = "</Properties>"
-				savebuffer_size += 1
-
-				if SaveCacheInterval < savebuffer_size then
-					save_cache()
-				end
-			end
-
-			if SkipEntirely ~= false then -- ? We save instance without it's descendants in this case (== false)
-				local Children = InstanceOverride and InstanceOverride.__Children or instance:GetChildren()
-
-				if #Children ~= 0 then
-					save_hierarchy(Children)
-				end
-			end
-
-			if DecompileIgnoring and DecompileIgnoring == instance then
-				DecompileIgnoring = nil
-			end
-
-			savebuffer[savebuffer_size] = "</Item>"
-			savebuffer_size += 1
-		end
-	end
-
-	local function save_extra(name, instanceOrTable, saveProps, customClassName, source)
-		if not customClassName then
-			customClassName = "Folder"
-		end
-
-		local properties = { Name = name, Source = source }
-		local hierarchy
-
-		if instanceOrTable then
-			if type(instanceOrTable) == "table" then
-				hierarchy = instanceOrTable
-			else
-				hierarchy = instanceOrTable:GetChildren()
-				if saveProps then
-					-- IgnoreList[instanceOrTable] = nil
-					-- IgnoreNotArchivable = false
-
-					InstancesOverrides[instanceOrTable] = {
-						__ClassName = customClassName, -- ! Assuming any class that contains ProtectedString is never passed, because it expects bytecode, not normal code
-						__Children = hierarchy,
-						Properties = properties,
-					}
-
-					save_hierarchy({ instanceOrTable })
-				end
-			end
-		end
-
-		if not saveProps then
-			savebuffer[savebuffer_size] = save_specific(customClassName, properties)
-			savebuffer_size += 1
-			if hierarchy then
-				save_hierarchy(hierarchy)
-			end
-			savebuffer[savebuffer_size] = "</Item>"
-			savebuffer_size += 1
-		end
-	end
-
-	local function save_game()
-		do
-			if IsModel then
-				--[[
-			-- ? Roblox encodes the following additional attributes. These are not required. Moreover, any defined schemas are ignored, and not required for a file to be valid: xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd"
-			Also http can be converted to https but not sure if Roblox cares
-			-- ? <External>null</External><External>nil</External>  - <External> is a legacy concept that is no longer used.
-		]]
-				header ..= '<Meta name="ExplicitAutoJoints">true</Meta>'
-			end
-
-		end
-
-		-- TODO Find a better solution for this
-		SaveNotCreatableWillBeEnabled = SaveNotCreatable
-			or (IsolateLocalPlayer or IsolateLocalPlayerCharacter) and IsolateLocalPlayer
-			or IsolatePlayers
-			or NilInstances and global_container.getnilinstances -- ! Make sure this accurately reflects everything below
-
-		save_hierarchy(ToSaveList)
-
-		if IsolateLocalPlayer or IsolateLocalPlayerCharacter then
-			local LocalPlayer = service.Players.LocalPlayer
-			if LocalPlayer then
-				if IsolateLocalPlayer then
-					SaveNotCreatable = true
-					save_extra("LocalPlayer", LocalPlayer, true)
-				end
-				if IsolateLocalPlayerCharacter then
-					local LocalPlayerCharacter = LocalPlayer.Character
-					if LocalPlayerCharacter then
-						save_extra("LocalPlayer Character", LocalPlayerCharacter, true, "Model")
-					end
-				end
-			end
-		end
-
-		if IsolateStarterPlayer then
-			-- SaveNotCreatable = true -- TODO: Enable if StarterPlayerScripts or StarterCharacterScripts stop showing up in isolated folder in Studio
-			save_extra("StarterPlayer", service.StarterPlayer) -- no reason to saveprops as you can see the props on the original instance
-		end
-
-		if IsolatePlayers then
-			SaveNotCreatable = true
-			save_extra("Players", service.Players) -- no reason to saveprops as you can see the props on the original instance
-		end
-
-		if NilInstances and global_container.getnilinstances then
-			local nil_instances, nil_instances_size = {}, 1
-
-			local NilInstancesFixes = OPTIONS.NilInstancesFixes
-
-			for _, instance in global_container.getnilinstances() do
-				if instance == game then
-					instance = nil
-					-- break
-				else
-					local ClassName = instance.ClassName
-
-					local Fix = InheritsFix(NilInstancesFixes, ClassName, instance)
-
-					if Fix then
-						instance = Fix(instance, InstancesOverrides)
-						-- continue
-					end
-
-					local Class = ClassList[ClassName]
-					if Class then
-						local ClassTags = Class.Tags
-						if Class.Service then -- For CSGDictionaryService, NonReplicatedCSGDictionaryService, LogService, ProximityPromptService, TestService & more
-							-- instance.Parent = game
-							instance = nil
-							-- continue
-						end
-					end
-				end
-				if instance then
-					nil_instances[nil_instances_size] = instance
-					nil_instances_size += 1
-				end
-			end
-			SaveNotCreatable = true
-			save_extra("Nil Instances", nil_instances)
-		end
-
-		if OPTIONS.ReadMe then
-			save_extra(
-				"README",
-				nil,
-				nil,
-				"Script",
-				"--[[\n"
-					.. (#RecoveredScripts ~= 0 and "\t\tIMPORTANT: Original Source of these Scripts was Recovered: " .. service.HttpService:JSONEncode(
-						RecoveredScripts
-					) .. "\n" or "")
-					.. [[
-		Thank you for using BetterSaveinstance (Fork of UniversalSynSaveInstance). Their discord: https://discord.gg/wx4ThpAsmw.
-
-		If you didn't save in Binary (rbxl) - it's recommended to save the game right away to take advantage of the binary format & to preserve values of certain properties if you used IgnoreDefaultProperties setting (as they might change in the future).
-		You can do that by going to FILE -> Save to File As -> Make sure File Name ends with .rbxl -> Save
-
-		ServerStorage, ServerScriptService and Server Scripts are IMPOSSIBLE to save because of FilteringEnabled.
-
-		If your player cannot spawn into the game, please move PlayerModule in StarterPlayer somewhere else or delete them. Then run `game:GetService("Players").CharacterAutoLoads = true`.
-		And use "Play Here" to start game instead of "Play" to spawn your Character where your Camera currently is.
-
-		If the chat system does not work, please use the explorer and delete everything inside the TextChatService/Chat service(s). 
-		Or run `game:GetService("Chat"):ClearAllChildren() game:GetService("TextChatService"):ClearAllChildren()`
-				
-		If Union and MeshPart collisions don't work, run the script below in the Studio Command Bar:
-				
-				
-		local C = game:GetService("CoreGui")
-		local D = Enum.CollisionFidelity.Default
-				
-		for _, v in game:GetDescendants() do
-			if v:IsA("TriangleMeshPart") and not v:IsDescendantOf(C) then
-				v.CollisionFidelity = D
-			end
-		end
-		print("Done")
-				
-		If you can't move the Camera, run this script in the Studio Command Bar:
-			
-		workspace.CurrentCamera.CameraType = Enum.CameraType.Fixed
-		
-		Or Destroy the Camera.
-
-		This file was generated with the following settings:
-		]]
-					.. service.HttpService:JSONEncode(OPTIONS)
-					.. "\n\n\t\tElapsed time: "
-					.. os.clock() - elapse_t
-					.. " PlaceId: "
-					.. game.PlaceId
-					.. " PlaceVersion: "
-					.. game.PlaceVersion
-					.. " Client Version: "
-					.. version()
-					.. " Executor: "
-					.. (identify_executor and table.concat({ identify_executor() }, " ") or "Unknown")
-					.. "\n]]"
-			)
-		end
-		do
-			local tmp = { "<SharedStrings>" }
-			for identifier, value in SharedStrings do
-				table.insert(tmp, '<SharedString md5="' .. identifier .. '">' .. value .. "</SharedString>")
-			end
-
-			if 1 < #tmp then -- TODO: This sucks so much because we try to iterate a table just to check this (check above)
-				savebuffer[savebuffer_size] = table.concat(tmp)
-				savebuffer_size += 1
-				savebuffer[savebuffer_size] = "</SharedStrings>"
-				savebuffer_size += 1
-			end
-		end
-
-		savebuffer[savebuffer_size] =
-			"</roblox><!-- Saved by UniversalSynSaveInstance (Join to Copy Games) https://discord.gg/wx4ThpAsmw -->"
-		savebuffer_size += 1
-		save_cache(true)
-		do
-			-- ! Assuming we only write to file once hence why we only filter once
-			-- TODO This might cause issues on non-unique Usernames (ex. "Cake" if game is about cakes then everything supposedly related to your name will be replaced with "Roblox"); Certain UserIds might also affect numbers, like if your UserId is 2481848 and there is some number that goes like "1.248184818837" then that the matched part will be replaced with 1, potentially making the number incorrect.
-			-- TODO So for now it's best to keep this disabled by default
-			-- TODO It's also not smart to filter entire file string at the end as this might also affect decompiled scripts content, which has no way of containing any user-related information. It would be better to use gsub in string Descriptor and such
-			if Anonymous then
-				local LocalPlayer = service.Players.LocalPlayer
-				if LocalPlayer then
-					for _, chunk in chunks do
-						chunk.str = gsubCaseInsensitive(
-							string.gsub(chunk.str, LocalPlayer.UserId, Anonymous.UserId),
-							LocalPlayer.Name,
-							Anonymous.Name
-						)
-					end
-				end
-			end
-
-			local Callback = OPTIONS.Callback
-			if Callback then
-				local totalstr = header
-				for _, chunk in chunks do
-					totalstr ..= chunk.str
-				end
-				Callback(totalstr, chunks, totalsize)
-			elseif OPTIONS.AlternativeWritefile and appendfile then
-				local SEGMENT_SIZE = 4145728 -- Celery has an arbitrary savefile/appendfile size limit of ~4MB for reasons unknown. This is a workaround to save the file in segments.
-
-				local totallen, currentlen = math.ceil(totalsize / SEGMENT_SIZE), 1
-
-				writefile(placename, header)
-				for _, chunk in chunks do
-					local length = math.ceil(chunk.size / SEGMENT_SIZE)
-					for i = 1, length do
-						local savestr = string.sub(chunk.str, (i - 1) * SEGMENT_SIZE + 1, i * SEGMENT_SIZE)
-
-						run_with_loading(
-							"Writing to File " .. math.round(currentlen / totallen * 100) .. "% (Depends on Exec)",
-							nil,
-							true,
-							appendfile,
-							placename,
-							savestr
-						)
-						currentlen += 1
-
-						if i ~= length then
-							task.wait()
-						end
-					end
-				end
-			else
-				local totalstr = header
-				for _, chunk in chunks do
-					totalstr ..= chunk.str
-				end
-				run_with_loading(
-					"Writing " .. get_size_format() .. " to File (Depends on Exec)",
-					nil,
-					true,
-					writefile,
-					placename,
-					totalstr
-				)
-			end
-		end
-		table.clear(SharedStrings)
-	end
-
-	local Connections
-	do
-		local Players = service.Players
-
-		if IgnoreList.Model ~= true then
-			Connections = {}
-			local function ignoreCharacter(player)
-				table.insert(
-					Connections,
-					player.CharacterAdded:Connect(function(character)
-						IgnoreList[character] = true
-					end)
-				)
-
-				local Character = player.Character
-				if Character then
-					IgnoreList[Character] = true
-				end
-			end
-
-			if OPTIONS.RemovePlayerCharacters then
-				table.insert(
-					Connections,
-					Players.PlayerAdded:Connect(function(player)
-						ignoreCharacter(player)
-					end)
-				)
-				for _, player in Players:GetPlayers() do
-					ignoreCharacter(player)
-				end
-			else
-				IgnoreNotArchivable = false -- TODO Bad solution (Characters are NotArchivable); Also make sure the next solution is compatible with IsolateLocalPlayerCharacter
-				if IsolateLocalPlayerCharacter then
-					task.spawn(function()
-						ignoreCharacter(GetLocalPlayer())
-					end)
-				end
-			end
-		end
-		if IsolateLocalPlayer and IgnoreList.Player ~= true then
-			task.spawn(function()
-				IgnoreList[GetLocalPlayer()] = true
-			end)
-		end
-	end
-
-	if IsolateStarterPlayer then
-		IgnoreList.StarterPlayer = false
-	end
-
-	if IsolatePlayers then
-		IgnoreList.Players = false
-	end
-
-	if OPTIONS.ShowStatus then
-		do
-			local Exists = GLOBAL_ENV._statustext
-			if Exists then
-				Exists:Destroy()
-			end
-		end
-
-		local StatusGui = Instance.new("ScreenGui")
-
-		GLOBAL_ENV._statustext = StatusGui
-
-		StatusGui.DisplayOrder = 2e9
-		pcall(function() -- ? Compatibility with level 2
-			StatusGui.OnTopOfCoreBlur = true
-		end)
-
-		StatusText = Instance.new("TextLabel")
-
-		StatusText.Text = "Saving..."
-
-		StatusText.BackgroundTransparency = 1
-		StatusText.Font = Enum.Font.Code
-		StatusText.AnchorPoint = Vector2.new(1)
-		StatusText.Position = UDim2.new(1)
-		StatusText.Size = UDim2.new(0.3, 0, 0, 20)
-
-		StatusText.TextColor3 = Color3.new(1, 1, 1)
-		StatusText.TextScaled = true
-		StatusText.TextStrokeTransparency = 0.7
-		StatusText.TextXAlignment = Enum.TextXAlignment.Right
-		StatusText.TextYAlignment = Enum.TextYAlignment.Top
-
-		StatusText.Parent = StatusGui
-
-		local function randomString()
-			local length = math.random(10, 20)
-			local randomarray = table.create(length)
-			for i = 1, length do
-				randomarray[i] = string.char(math.random(32, 126))
-			end
-			return table.concat(randomarray)
-		end
-
-		if global_container.gethui then
-			StatusGui.Name = randomString()
-			StatusGui.Parent = global_container.gethui()
-		else
-			if global_container.protectgui then
-				StatusGui.Name = randomString()
-				global_container.protectgui(StatusGui)
-				StatusGui.Parent = service.CoreGui
-			else
-				local RobloxGui = service.CoreGui:FindFirstChild("RobloxGui")
-				if RobloxGui then
-					StatusGui.Parent = RobloxGui
-				else
-					StatusGui.Name = randomString()
-					StatusGui.Parent = service.CoreGui
-				end
-			end
-		end
-	end
-
-	do
-		local SafeMode = OPTIONS.SafeMode
-		if SafeMode then
-			task.spawn(function()
-				local LocalPlayer = GetLocalPlayer()
-
-				local PlayerScripts = LocalPlayer:FindFirstChildOfClass("PlayerScripts")
-				if PlayerScripts then
-					local function construct_InstanceOverride(instance)
-						local children = instance:GetChildren()
-						InstancesOverrides[instance] = {
-							__Children = children,
-						}
-						for _, child in children do
-							construct_InstanceOverride(child)
-						end
-					end
-					construct_InstanceOverride(PlayerScripts)
-
-					InstancesOverrides[LocalPlayer] = {
-						__Children = LocalPlayer:GetChildren(),
-						Properties = { Name = "[" .. LocalPlayer.ClassName .. "] " .. LocalPlayer.Name },
-					}
-				end
-
-				LocalPlayer:Kick("\n[SAFEMODE] Saving in Progress..\nPlease do NOT leave")
-				wait_for_render()
-				task.delay(10, service.GuiService.ClearError, service.GuiService)
-			end)
-
-			service.RunService:Set3dRenderingEnabled(false)
-		end
-		if SaveAsAttributes and not (OPTIONS.IsModel or OPTIONS.Object) then
-			-- Could be remade to use save_extra with some modifications 
-			local DataModelProperties = Instance.new("Configuration")
-			DataModelProperties.Name = "DataModelProperties"
-			SaveAttributes(game, true, "__NotSaveable_", DataModelProperties)
-			DataModelProperties:SetAttribute(__BREAK, "")
-			DataModelProperties.Parent = game
-			table.insert(ToSaveList, DataModelProperties)
-		end
-		local anti_idle
-		if OPTIONS.AntiIdle then
-			task.spawn(function()
-				local Idled = GetLocalPlayer().Idled
-				if getconnections then
-					for _, c in getconnections(Idled) do
-						if not pcall(function()
-							c:Disable()
-						end) then
-							pcall(function()
-								c:Disconnect()
-							end)
-						end
-					end
-				end
-				anti_idle = Idled:Connect(function()
-					service.VirtualInputManager:SendMouseWheelEvent(
-						service.UserInputService:GetMouseLocation().X,
-						service.UserInputService:GetMouseLocation().Y,
-						true,
-						game
-					)
-				end)
-			end)
-		end
-
-		elapse_t = os.clock()
-
-		local ok, err = xpcall(save_game, function(err)
-			return debug.traceback(err)
-		end)
-
-		if SafeMode then
-			service.GuiService:ClearError()
-			service.RunService:Set3dRenderingEnabled(true)
-		end
-
-		if old_gethiddenproperty then
-			gethiddenproperty = old_gethiddenproperty
-		end
-
-		if anti_idle then
-			anti_idle:Disconnect()
-		end
-		if Connections then
-			for _, connection in Connections do
-				connection:Disconnect()
-			end
-		end
-		GLOBAL_ENV[placename] = nil
-
-		elapse_t = os.clock() - elapse_t
-		local Log10 = math.log10(elapse_t)
-		local ExtraTime = 10
-
-		if StatusText then
-			task.spawn(function()
-				if ok then
-					StatusText.Text = string.format("Saved! Time %.3f seconds; Size %s", elapse_t, get_size_format())
-					StatusText.TextColor3 = Color3.new(0, 1)
-					task.wait(Log10 * 2 + ExtraTime)
-				else
-					if Loading then
-						task.cancel(Loading)
-						Loading = nil
-					end
-					StatusText.Text = "Failed! Check F9 console for more info"
-					StatusText.TextColor3 = Color3.new(1)
-					warn("Error found while saving:")
-					warn(err)
-					task.wait(Log10 + ExtraTime)
-				end
-				StatusText:Destroy()
-			end)
-		end
-
-		if OPTIONS.ShutdownWhenDone and ok then
-			task.wait(Log10 * 2 + ExtraTime)
-			game:Shutdown()
-		end
-	end
-end
+})
 
-return synsaveinstance
+return AetherSave
