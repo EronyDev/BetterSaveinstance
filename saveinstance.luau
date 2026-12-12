@@ -11,7 +11,7 @@ local CollectionService = game:GetService("CollectionService")
 --[[Variables]]--
 local NAME = "Aether"
 local VERSION = "2.0.0"
-local DEFAULT_DECOMPILER_URL = "https://gist.githubusercontent.com/EronyDev/39a985eb60bf3f5582419e394fb164b3/raw/gistfile1.txt"
+local DEFAULT_DECOMPILER_URL = ""
 local DATA_FOLDER = "Aether"
 local NONE = newproxy(false)
 local NIL = newproxy(false)
@@ -1337,10 +1337,11 @@ local function resolveDecompiler(option, timeLimit)
 	if type(module) == "table" and type(module.decompile) == "function" then
 		local decompileBytecode = module.decompile
 		local name = "Aether Decompiler v" .. tostring(module.Version or "?") .. (module.Build and " (build " .. tostring(module.Build) .. ")" or "")
+		-- a decompiler that runs elsewhere (e.g. on a server) sets Remote = true, so several scripts are sent at once
 		return function(bytecode, inst)
 			-- header: "-- Decompiled with Aether Decompiler v... (build ...)" and the Discord link
 			return decompileBytecode(bytecode, { header = true, cache = false, timeLimit = timeLimit, scriptName = inst.Name })
-		end, name, true
+		end, name, true, module.Remote == true
 	end
 	if type(option) == "function" then
 		return function(_, inst)
@@ -1366,6 +1367,7 @@ local DEFAULTS = {
 	ExtraInstances = {},
 	Decompile = true,
 	Decompiler = false,
+	DecompileThreads = 4,
 	DecompileTimeout = 15,
 	DecompileIgnore = {},
 	SaveBytecode = false,
@@ -1376,6 +1378,9 @@ local DEFAULTS = {
 	SaveNotArchivable = true,
 	RemovePlayerCharacters = true,
 	IsolateLocalPlayer = false,
+	PlayerGui = true,
+	SavePlayer = true,
+	SavePlayerIn = "ServerStorage",
 	IsolatePlayers = false,
 	NilInstances = false,
 	SkipDefaultPlayerScripts = true,
@@ -1413,6 +1418,7 @@ local ALIASES = {
 	ignorespecialproperties = { "HiddenProperties", function(v) return not v end },
 	savecallback = { "Callback" },
 	readme = { "Info" },
+	saveplayerto = { "SavePlayerIn" },
 }
 
 local CANONICAL = {}
@@ -1486,6 +1492,13 @@ local DEFAULT_PLAYER_SCRIPTS = {
 	ChatScript = "LocalScript",
 	BubbleChat = "LocalScript",
 }
+
+-- what SavePlayer = true (the default) saves; pass a table to pick, e.g. { PlayerGui = true, PlayerScripts = true },
+-- or SavePlayer = false to leave the player out
+local PLAYER_PARTS = { PlayerGui = true, PlayerScripts = true, Backpack = true, StarterGear = true, Character = true, Other = true }
+local PLAYER_PART_CLASSES = { PlayerGui = true, PlayerScripts = true, Backpack = true, StarterGear = true }
+
+local ROBLOX_PLAYER_GUIS = { TouchGui = true, Freecam = true, BubbleChat = true, Chat = true, ProximityPrompts = true }
 
 local CONVERT = {
 	Player = false,
@@ -1844,7 +1857,7 @@ local function writeProperties(ctx, node, emit)
 			emit("<" .. tag .. ' name="' .. name .. '">' .. text .. "</" .. tag .. ">")
 		elseif ctx.options.Debug and not ctx.warned[prop.Type] then
 			ctx.warned[prop.Type] = true
-			warn("[" .. NAME .. "] can't write value type", prop.Type, "(" .. node.class .. "." .. name .. ")", ok and "" or tag)
+			warn("can't write value type", prop.Type, "(" .. node.class .. "." .. name .. ")", ok and "" or tag)
 		end
 	end
 end
@@ -1970,7 +1983,7 @@ local function run(options, cleanup)
 		written = 0,
 		decompileIgnoring = 0,
 		lastYield = os.clock(),
-		stats = { decompiled = 0, cached = 0, failed = 0, server = 0, skipped = 0, unions = 0, unionParts = 0, fidelity = 0 },
+		stats = { decompiled = 0, cached = 0, failed = 0, server = 0, skipped = 0, unions = 0, unionParts = 0, fidelity = 0, playerGuis = 0 },
 		convert = table.clone(CONVERT),
 		ignore = buildMatcher(options.IgnoreList),
 		decompileIgnore = buildMatcher(options.DecompileIgnore),
@@ -2038,7 +2051,12 @@ local function run(options, cleanup)
 
 	if options.Decompile then
 		setStatus("Loading decompiler")
-		ctx.decompiler, ctx.decompilerName, ctx.needsBytecode = resolveDecompiler(options.Decompiler or nil, options.DecompileTimeout)
+		ctx.decompiler, ctx.decompilerName, ctx.needsBytecode, ctx.decompilerRemote =
+			resolveDecompiler(options.Decompiler or nil, options.DecompileTimeout)
+		if ctx.decompilerRemote then
+			-- a remote decompiler can need a while for big scripts (and to wake a sleeping server)
+			options.DecompileTimeout = math.max(tonumber(options.DecompileTimeout) or 0, 150)
+		end
 	end
 	if options.ScriptCache then
 		genv.__AetherScriptCache = genv.__AetherScriptCache or {}
@@ -2137,10 +2155,112 @@ local function run(options, cleanup)
 		end
 	end
 
-	if options.IsolateLocalPlayer and localPlayer then
-		local holder = virtualNode(ctx, "Folder", "LocalPlayer")
-		collectChildren(ctx, holder, localPlayer)
-		table.insert(roots, holder)
+	local playerParts = nil
+	local savePlayer = options.SavePlayer
+	if not savePlayer and options.IsolateLocalPlayer then
+		savePlayer = true -- older option name
+	end
+	if savePlayer and localPlayer then
+		playerParts = type(savePlayer) == "table" and savePlayer or PLAYER_PARTS
+	end
+
+	-- UI the game builds or clones at runtime lives only in PlayerGui. Save every ScreenGui (etc.) that StarterGui
+	-- doesn't already have into StarterGui, so the place shows the same UI in Studio. Roblox's own guis are skipped.
+	if options.PlayerGui and localPlayer and not options.Object then
+		local starterGui = game:FindService("StarterGui")
+		local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui")
+		local holder
+		for _, root in roots do
+			if root.inst == starterGui then
+				holder = root
+				break
+			end
+		end
+		if starterGui and playerGui and holder then
+			local present = {}
+			for _, child in starterGui:GetChildren() do
+				present[child.ClassName .. "\0" .. child.Name] = true
+			end
+			local added = 0
+			for _, gui in playerGui:GetChildren() do
+				if gui:IsA("LayerCollector") and not ROBLOX_PLAYER_GUIS[gui.Name] and not present[gui.ClassName .. "\0" .. gui.Name] then
+					local node = collect(ctx, gui)
+					if node then
+						table.insert(holder.children, node)
+						added += 1
+					end
+				end
+			end
+			ctx.stats.playerGuis = added
+		end
+	end
+
+	-- SavePlayer: a folder named after the player with a sub-folder per part (PlayerGui, PlayerScripts, Backpack,
+	-- StarterGear), the character model and everything else under the Player (leaderstats, values, folders).
+	-- It goes into SavePlayerIn (ServerStorage by default) so none of its scripts run when the place is opened.
+	if playerParts then
+		-- the folder carries the Player's own attributes and tags, so scripts reading them still find them
+		local extra = {}
+		local okAttributes, attributes = pcall(localPlayer.GetAttributes, localPlayer)
+		if okAttributes and type(attributes) == "table" then
+			if ctx.anon then
+				for name, value in attributes do
+					if type(value) == "string" then
+						attributes[name] = anonymize(ctx, value)
+					end
+				end
+			end
+			local serialized = serializeAttributes(attributes, "")
+			if serialized ~= "" then
+				table.insert(extra, '<BinaryString name="AttributesSerialize">' .. base64(serialized) .. "</BinaryString>")
+			end
+		end
+		local okTags, tags = pcall(CollectionService.GetTags, CollectionService, localPlayer)
+		if okTags and type(tags) == "table" and #tags > 0 then
+			table.insert(extra, '<BinaryString name="Tags">' .. base64(table.concat(tags, "\0")) .. "</BinaryString>")
+		end
+		local holder = virtualNode(ctx, "Folder", ctx.anon and ctx.anon.name or localPlayer.Name, #extra > 0 and table.concat(extra) or nil)
+		local function section(name, container)
+			if not container then
+				return
+			end
+			local folder = virtualNode(ctx, "Folder", name)
+			collectChildren(ctx, folder, container)
+			table.insert(holder.children, folder)
+		end
+		for _, part in { "PlayerGui", "PlayerScripts", "Backpack", "StarterGear" } do
+			if playerParts[part] then
+				section(part, localPlayer:FindFirstChildOfClass(part))
+			end
+		end
+		local character = localPlayer.Character
+		if playerParts.Character and character then
+			ctx.characters[character] = nil
+			local node = collect(ctx, character)
+			if node then
+				table.insert(holder.children, node)
+			end
+		end
+		if playerParts.Other then
+			for _, child in localPlayer:GetChildren() do
+				if not PLAYER_PART_CLASSES[child.ClassName] and child ~= character then
+					local node = collect(ctx, child)
+					if node then
+						table.insert(holder.children, node)
+					end
+				end
+			end
+		end
+		local parentNode
+		if type(options.SavePlayerIn) == "string" and options.SavePlayerIn ~= "" then
+			for _, root in roots do
+				if root.inst and root.inst.ClassName == options.SavePlayerIn then
+					parentNode = root
+					break
+				end
+			end
+		end
+		table.insert(parentNode and parentNode.children or roots, holder)
 	end
 
 	if options.IsolatePlayers then
@@ -2190,11 +2310,42 @@ local function run(options, cleanup)
 	local total = ctx.found
 	local scripts = ctx.scripts
 	local scriptCount = #scripts
-	for i, node in scripts do
-		setStatus("Decompiling scripts  " .. commas(i) .. " / " .. commas(scriptCount), i / scriptCount)
-		ctx.onYield = nil
-		tick(ctx)
-		node.source = scriptSource(ctx, node)
+	ctx.onYield = nil
+	local threads = math.clamp(math.floor(tonumber(options.DecompileThreads) or 1), 1, 16)
+	if not ctx.decompilerRemote or scriptCount < 2 then
+		threads = 1 -- a decompiler running in this game uses the same CPU either way
+	end
+	if threads == 1 then
+		for i, node in scripts do
+			setStatus("Decompiling scripts  " .. commas(i) .. " / " .. commas(scriptCount), i / scriptCount)
+			tick(ctx)
+			node.source = scriptSource(ctx, node)
+		end
+	else
+		-- several requests in flight hide the round trip to the API; each worker takes the next script
+		local nextIndex, done, running, waiting = 1, 0, threads, false
+		local caller = coroutine.running()
+		local function worker()
+			while nextIndex <= scriptCount do
+				local node = scripts[nextIndex]
+				nextIndex += 1
+				local ok, source = pcall(scriptSource, ctx, node)
+				node.source = ok and source or ("-- Decompile failed: " .. tostring(source))
+				done += 1
+				setStatus("Decompiling scripts  " .. commas(done) .. " / " .. commas(scriptCount), done / scriptCount)
+			end
+			running -= 1
+			if running == 0 and waiting then
+				task.spawn(caller)
+			end
+		end
+		for _ = 1, threads do
+			task.spawn(worker)
+		end
+		if running > 0 then
+			waiting = true
+			coroutine.yield()
+		end
 	end
 
 	if options.Info then
@@ -2324,25 +2475,29 @@ local function run(options, cleanup)
 		ugcFallback = ctx.ugc ~= nil,
 		executor = EXECUTOR,
 		decompiler = ctx.decompilerName,
+		runtimeGuis = ctx.stats.playerGuis,
 		hiddenProperties = ctx.hidden ~= nil,
 		sharedStrings = ctx.sharedStrings,
 		api = Api.source,
 	}
 	local summary = string.format("Saved %s (%s, %.1fs)", path or "to callback", formatBytes(totalBytes), elapsed)
-	print(string.format("[%s] saved %s (%s, %s instances, %d/%d scripts decompiled, %.1fs)", NAME, path or "to callback", formatBytes(totalBytes), commas(ctx.written), ctx.stats.decompiled + ctx.stats.cached, scriptCount, elapsed))
-	print(string.format("[%s] hidden properties: %s, fallback reader: %s, shared strings: %s", NAME, ctx.hidden and "yes" or "no", ctx.ugc and "yes" or "no", ctx.sharedStrings and "yes" or "no"))
+	print(string.format("saved %s (%s, %s instances, %d/%d scripts decompiled, %.1fs)", path or "to callback", formatBytes(totalBytes), commas(ctx.written), ctx.stats.decompiled + ctx.stats.cached, scriptCount, elapsed))
+	print(string.format("hidden properties: %s, fallback reader: %s, shared strings: %s", ctx.hidden and "yes" or "no", ctx.ugc and "yes" or "no", ctx.sharedStrings and "yes" or "no"))
 	if ctx.stats.fidelity > 0 then
-		warn(string.format("[%s] %s mesh parts: collision data couldn't be read, they'll load as Box unless the Aether Collision Fix plugin rebuilds them as %s", NAME, commas(ctx.stats.fidelity), ctx.collisionMarker))
+		warn(string.format("%s mesh parts: collision data couldn't be read, they'll load as Box unless the Aether Collision Fix plugin rebuilds them as %s", commas(ctx.stats.fidelity), ctx.collisionMarker))
+	end
+	if ctx.stats.playerGuis > 0 then
+		print(string.format("%d gui(s) built at runtime were saved into StarterGui", ctx.stats.playerGuis))
 	end
 	if ctx.stats.unionParts > 0 and options.Unions == "auto" then
-		warn(string.format("[%s] %d of %d unions couldn't be read on this executor and were saved as Parts", NAME, ctx.stats.unionParts, ctx.stats.unionParts + ctx.stats.unions))
+		warn(string.format("%d of %d unions couldn't be read on this executor and were saved as Parts", ctx.stats.unionParts, ctx.stats.unionParts + ctx.stats.unions))
 	end
 	return result, summary
 end
 
 function AetherSave.save(a, b)
 	if genv.__AetherSaving then
-		warn("[" .. NAME .. "] a save is already running")
+		warn("a save is already running")
 		return nil
 	end
 	genv.__AetherSaving = true
@@ -2354,7 +2509,7 @@ function AetherSave.save(a, b)
 		pcall(cleanup[i], ok, ok and summary or "Save failed, check the console (F9)")
 	end
 	if not ok then
-		warn("[" .. NAME .. "] save failed:\n" .. tostring(result))
+		warn("save failed:\n" .. tostring(result))
 		return nil, result
 	end
 	return result
