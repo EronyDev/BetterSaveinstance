@@ -1806,7 +1806,42 @@ local function scriptSource(ctx, node)
 end
 
 --[[Writing]]--
+-- Roblox keeps a legacy Id property and a newer *Content twin (MeshId/MeshContent, TextureID/TextureContent,
+-- Image/ImageContent...). Studio refuses a file where both are written with different values, so only one is kept.
+local function contentTwins(name)
+	local base = string.match(name, "^(.-)Content$")
+	if not base or base == "" then
+		return nil
+	end
+	return { base .. "Id", base .. "ID", base }
+end
+
+local function isEmptyValue(value)
+	if value == nil or value == "" or value == 0 then
+		return true
+	end
+	if typeof(value) == "Content" then
+		local ok, sourceType = pcall(function()
+			return value.SourceType
+		end)
+		return ok and sourceType == Enum.ContentSourceType.None
+	end
+	return false
+end
+
 local function writeProperties(ctx, node, emit)
+	local realEmit = emit
+	local written = {}
+	local order = {}
+	emit = function(line, name, value)
+		if name then
+			written[name] = { line = line, empty = isEmptyValue(value) }
+		end
+		table.insert(order, name or line)
+		if not name then
+			written[line] = { line = line, raw = true }
+		end
+	end
 	local inst = node.inst
 	local compareDefaults = ctx.options.IgnoreDefaultProperties
 	local hasCollisionData = false
@@ -1854,10 +1889,34 @@ local function writeProperties(ctx, node, emit)
 
 		local ok, tag, text = pcall(encodeValue, ctx, prop, value)
 		if ok and tag then
-			emit("<" .. tag .. ' name="' .. name .. '">' .. text .. "</" .. tag .. ">")
+			emit("<" .. tag .. ' name="' .. name .. '">' .. text .. "</" .. tag .. ">", name, value)
 		elseif ctx.options.Debug and not ctx.warned[prop.Type] then
 			ctx.warned[prop.Type] = true
 			warn("can't write value type", prop.Type, "(" .. node.class .. "." .. name .. ")", ok and "" or tag)
+		end
+	end
+
+	for name, entry in written do
+		local twins = not entry.raw and contentTwins(name)
+		if twins then
+			for _, legacyName in twins do
+				local legacy = written[legacyName]
+				if legacy and not legacy.raw and legacy ~= entry then
+					if legacy.empty and not entry.empty then
+						written[legacyName] = nil
+					else
+						written[name] = nil
+					end
+					break
+				end
+			end
+		end
+	end
+	for _, key in order do
+		local entry = written[key]
+		if entry then
+			realEmit(entry.line)
+			written[key] = nil
 		end
 	end
 end
