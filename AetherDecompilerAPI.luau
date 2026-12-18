@@ -1,16 +1,16 @@
 --[[ Aether Decompiler (API) / Scripted by EronyDev ]]--
 -- Decompiles on the Aether Decompiler server with your license key. The decompiler itself never runs here.
--- Run this first, then Aether Save / Dex use it:
---   getgenv().AetherKey = "AETHER-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX"
---   loadstring(game:HttpGet("<link to this file>"))()
+-- Normally loaded by Aether.luau. On its own, run this first, then Aether Save / Dex use it:
+--   getgenv().Key = "AETHER-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX"
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/EronyDev/BetterSaveinstance/main/AetherDecompilerAPI.luau"))()
 
-local API = "https://aether-decompiler-api.onrender.com"
-local KEY = (getgenv and getgenv().AetherKey) or "PUT-YOUR-KEY-HERE"
+local API = "https://185-232-68-100.sslip.io"
+local KEY = (getgenv and (getgenv().Key or getgenv().AetherKey)) or "PUT-YOUR-KEY-HERE"
 
 local HttpService = game:GetService("HttpService")
 local httpRequest = request or http_request or (syn and syn.request) or (http and http.request)
 assert(httpRequest, "this executor has no request function")
-assert(type(KEY) == "string" and KEY:match("^%s*[Aa][Ee][Tt][Hh][Ee][Rr]%-"), "set getgenv().AetherKey to your license key first")
+assert(type(KEY) == "string" and KEY:match("^%s*[Aa][Ee][Tt][Hh][Ee][Rr]%-"), "set getgenv().Key to your license key first")
 KEY = KEY:gsub("^%s+", ""):gsub("%s+$", ""):upper()
 
 local ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -51,7 +51,7 @@ local function decompileBytecode(bytecode, options)
 				local h = res.Headers or {}
 				task.wait(tonumber(h["Retry-After"] or h["retry-after"]) or 10)
 			elseif code == 503 or code == 0 then
-				task.wait(5) -- waking up or busy
+				task.wait(5) -- busy or restarting
 			else
 				local okJson, err = pcall(HttpService.JSONDecode, HttpService, tostring(res.Body))
 				return "-- Decompile failed (HTTP " .. code .. "): " .. (okJson and type(err) == "table" and err.message or tostring(res.Body))
@@ -65,7 +65,7 @@ end
 
 -- Aether Save and Dex pick this up; Remote = true lets Aether Save send several scripts at once
 getgenv().AetherDecompiler = {
-	Version = "1.1.0",
+	Version = "1.2.0",
 	Build = "api",
 	Remote = true,
 	decompile = decompileBytecode,
@@ -81,7 +81,7 @@ getgenv().decompile = function(scr)
 end
 
 task.spawn(function()
-	pcall(httpRequest, { Url = API .. "/status", Method = "GET" }) -- wake a sleeping server early
+	pcall(httpRequest, { Url = API .. "/status", Method = "GET" }) -- open the connection early
 end)
 
 return getgenv().AetherDecompiler
